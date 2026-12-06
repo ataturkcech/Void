@@ -48,7 +48,7 @@ public final class SurfaceClassifier {
         long nonFeedSinceMs = -1L;
     }
 
-    private static final int MAX_SCAN_NODES = 120;
+    private static final int MAX_SCAN_NODES = 250;
 
     private final RuleStore ruleStore;
     private final Map<String, HysteresisState> hysteresisByPkg = new HashMap<>();
@@ -157,8 +157,9 @@ public final class SurfaceClassifier {
         int rootHeight = root.height();
         int rootWidth = root.width();
 
-        // Pass 1: Negative (NOT_FEED) signals
+        // Pass 1: Negative (NOT_FEED) signals (only visible nodes)
         for (NodeSnapshot n : nodes) {
+            if (!n.visibleToUser || n.width() <= 0 || n.height() <= 0) continue;
             if (!n.viewId.isEmpty() && matchesAnySubstring(n.viewId, appRule.notFeedResourceIds)) {
                 return new ClassificationResult(SurfaceState.NOT_FEED, SurfaceState.NOT_FEED, Collections.singletonList("not_feed_id:" + n.viewId), "", "not_feed_resource_id");
             }
@@ -255,6 +256,7 @@ public final class SurfaceClassifier {
             return new StructureCheckResult(false, "");
         }
         for (NodeSnapshot n : nodes) {
+            if (!n.visibleToUser) continue;
             if (!n.scrollable) continue;
             boolean classLooksLikePager = matchesAnySubstring(n.className, pagerClassHints)
                     || n.className.contains("viewpager")
@@ -263,24 +265,37 @@ public final class SurfaceClassifier {
 
             int h = n.height();
             int w = n.width();
-            boolean fullScreenEnough = h >= (rootHeight * 0.70) && w >= (rootWidth * 0.80);
+            boolean fullScreenEnough = h >= (rootHeight * 0.65) && w >= (rootWidth * 0.75);
             if (!fullScreenEnough) continue;
 
-            // Count direct visible children that look like full-page items vs multi-card feed list
-            int largeChildren = 0;
+            // Unwrap ViewPager2 -> inner RecyclerView if needed
+            NodeSnapshot pagerNode = n;
+            if (n.children.size() == 1 && n.children.get(0).className.contains("recyclerview")) {
+                pagerNode = n.children.get(0);
+            }
+
+            // Find visible full-page items (handles preloaded offscreen pages in ViewPager2/RecyclerView)
+            int visibleLargeChildren = 0;
             int smallChildren = 0;
             NodeSnapshot primaryChild = null;
-            for (NodeSnapshot child : n.children) {
-                if (child.height() >= h * 0.65) {
-                    largeChildren++;
-                    if (primaryChild == null) primaryChild = child;
-                } else if (child.height() > 0 && child.height() < h * 0.45) {
+            int bestVisibleHeight = 0;
+            for (NodeSnapshot child : pagerNode.children) {
+                int visTop = Math.max(child.top, pagerNode.top);
+                int visBottom = Math.min(child.bottom, pagerNode.bottom);
+                int visH = Math.max(0, visBottom - visTop);
+                if (child.height() >= h * 0.60 && visH >= h * 0.40) {
+                    visibleLargeChildren++;
+                    if (visH > bestVisibleHeight) {
+                        bestVisibleHeight = visH;
+                        primaryChild = child;
+                    }
+                } else if (child.visibleToUser && child.height() > 0 && child.height() < h * 0.45) {
                     smallChildren++;
                 }
             }
 
-            // A short-video pager has 1 primary full-screen item (not a list of small cards)
-            if (largeChildren == 1 && smallChildren <= 1 && primaryChild != null) {
+            // A short-video pager has 1 primary visible full-screen item (not a multi-card feed list)
+            if (visibleLargeChildren >= 1 && visibleLargeChildren <= 2 && smallChildren <= 1 && primaryChild != null) {
                 String sig = buildItemSignature(primaryChild);
                 return new StructureCheckResult(true, sig);
             }
@@ -298,14 +313,24 @@ public final class SurfaceClassifier {
         } else if (!item.text.isEmpty()) {
             sb.append('|').append(item.text);
         }
-        for (NodeSnapshot child : item.children) {
-            if (!child.contentDescription.isEmpty()) {
-                sb.append('|').append(child.contentDescription);
-                break;
-            }
+        int collected = 0;
+        for (NodeSnapshot node : item.flatten(80)) {
+            if (node == item || !node.visibleToUser) continue;
+            String candidate = !node.text.isEmpty() ? node.text : node.contentDescription;
+            if (candidate.isEmpty() || isStaticChromeLabel(candidate)) continue;
+            sb.append('|').append(candidate);
+            collected++;
+            if (collected >= 5) break;
         }
         String res = sb.toString();
         return res.isEmpty() ? (item.className + "@" + item.top + ":" + item.bottom) : res;
+    }
+
+    private static boolean isStaticChromeLabel(String s) {
+        return s.equals("like") || s.equals("comment") || s.equals("comments")
+                || s.equals("share") || s.equals("remix") || s.equals("more")
+                || s.equals("save") || s.equals("follow") || s.equals("following")
+                || s.equals("mute") || s.equals("unmute") || s.equals("dislike");
     }
 
     private static boolean matchesAnySubstring(String value, List<String> keywords) {

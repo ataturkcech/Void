@@ -581,7 +581,7 @@ public class VoidAccessibilityService extends AccessibilityService {
             if (root != null) {
                 CharSequence rootPkg = root.getPackageName();
                 if (rootPkg == null || fgPkg.equals(rootPkg.toString())) {
-                    snapshot = NodeSnapshot.fromAccessibilityNode(root, 120);
+                    snapshot = NodeSnapshot.fromAccessibilityNode(root, 250);
                 }
             }
         } catch (Throwable ignored) {

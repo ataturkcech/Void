@@ -78,63 +78,96 @@ public final class NodeSnapshot {
 
     public static NodeSnapshot fromAccessibilityNode(AccessibilityNodeInfo root, int maxNodes) {
         if (root == null) return null;
-        int[] budget = new int[]{Math.max(1, maxNodes)};
-        return copyRecursive(root, budget, true);
+        int limit = Math.max(1, maxNodes);
+        // First pass: BFS to select up to `limit` nodes evenly across top-level containers
+        return copyBfs(root, limit);
     }
 
-    private static NodeSnapshot copyRecursive(AccessibilityNodeInfo node, int[] budget, boolean isRoot) {
-        if (node == null || budget[0] <= 0) return null;
-        budget[0]--;
+    private static final class PendingNode {
+        final AccessibilityNodeInfo info;
+        final List<NodeSnapshot> parentList;
+        final String viewId;
+        final String desc;
+        final String text;
+        final String hint;
+        final String cls;
+        final boolean clickable;
+        final boolean editable;
+        final boolean scrollable;
+        final boolean selected;
+        final boolean checked;
+        final boolean visibleToUser;
+        final Rect bounds;
+        final List<NodeSnapshot> children = new ArrayList<>();
 
-        Rect bounds = new Rect();
-        try {
-            node.getBoundsInScreen(bounds);
-        } catch (Throwable ignored) {
+        PendingNode(AccessibilityNodeInfo info, List<NodeSnapshot> parentList) {
+            this.info = info;
+            this.parentList = parentList;
+            this.bounds = new Rect();
+            try { info.getBoundsInScreen(this.bounds); } catch (Throwable ignored) {}
+            String h = "";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                CharSequence hc = info.getHintText();
+                if (hc != null) h = hc.toString();
+            }
+            this.viewId = charSeqToString(info.getViewIdResourceName());
+            this.desc = charSeqToString(info.getContentDescription());
+            this.text = charSeqToString(info.getText());
+            this.hint = h;
+            this.cls = charSeqToString(info.getClassName());
+            this.clickable = info.isClickable();
+            this.editable = info.isEditable();
+            this.scrollable = info.isScrollable();
+            this.selected = info.isSelected();
+            this.checked = info.isChecked();
+            this.visibleToUser = info.isVisibleToUser();
         }
 
-        String hint = "";
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            CharSequence h = node.getHintText();
-            if (h != null) hint = h.toString();
+        NodeSnapshot toSnapshot() {
+            return new NodeSnapshot(
+                    viewId, desc, text, hint, cls,
+                    clickable, editable, scrollable, selected, checked, visibleToUser,
+                    bounds.left, bounds.top, bounds.right, bounds.bottom, children
+            );
         }
+    }
 
-        int childCount = Math.min(node.getChildCount(), 24);
-        List<NodeSnapshot> childSnapshots = new ArrayList<>(childCount);
-        for (int i = 0; i < childCount && budget[0] > 0; i++) {
-            AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null) {
-                try {
-                    NodeSnapshot snap = copyRecursive(child, budget, false);
-                    if (snap != null) {
-                        childSnapshots.add(snap);
-                    }
-                } finally {
-                    try {
-                        child.recycle();
-                    } catch (Throwable ignored) {
-                    }
+    private static NodeSnapshot copyBfs(AccessibilityNodeInfo root, int limit) {
+        ArrayDeque<PendingNode> queue = new ArrayDeque<>();
+        List<PendingNode> all = new ArrayList<>();
+        PendingNode rootPending = new PendingNode(root, null);
+        queue.add(rootPending);
+        all.add(rootPending);
+
+        while (!queue.isEmpty() && all.size() < limit) {
+            PendingNode current = queue.poll();
+            if (current == null) continue;
+            int childCount = Math.min(current.info.getChildCount(), 24);
+            for (int i = 0; i < childCount && all.size() < limit; i++) {
+                AccessibilityNodeInfo child = current.info.getChild(i);
+                if (child != null) {
+                    PendingNode childPending = new PendingNode(child, current.children);
+                    queue.add(childPending);
+                    all.add(childPending);
                 }
             }
         }
 
-        return new NodeSnapshot(
-                charSeqToString(node.getViewIdResourceName()),
-                charSeqToString(node.getContentDescription()),
-                charSeqToString(node.getText()),
-                hint,
-                charSeqToString(node.getClassName()),
-                node.isClickable(),
-                node.isEditable(),
-                node.isScrollable(),
-                node.isSelected(),
-                node.isChecked(),
-                node.isVisibleToUser(),
-                bounds.left,
-                bounds.top,
-                bounds.right,
-                bounds.bottom,
-                childSnapshots
-        );
+        // Build bottom-up so each parent's `children` list is populated before wrapping
+        for (int i = all.size() - 1; i >= 0; i--) {
+            PendingNode p = all.get(i);
+            NodeSnapshot snap = p.toSnapshot();
+            if (p.parentList != null) {
+                p.parentList.add(0, snap);
+            }
+            if (i > 0) {
+                try { p.info.recycle(); } catch (Throwable ignored) {}
+            }
+            if (i == 0) {
+                return snap;
+            }
+        }
+        return null;
     }
 
     public List<NodeSnapshot> flatten(int maxNodes) {
