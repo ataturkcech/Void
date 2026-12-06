@@ -1,0 +1,88 @@
+{
+  "expo": {
+    "name": "Void",
+    "slug": "void-local-app",
+    "version": "2.0.0",
+    "scheme": "void",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "backgroundColor": "#070709"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.ataturkcech.xvoid",
+      "buildNumber": "1",
+      "infoPlist": {
+        "LSApplicationQueriesSchemes": [
+          "instagram",
+          "twitter",
+          "fb",
+          "youtube",
+          "reddit",
+          "snapchat",
+          "discord",
+          "pinterest",
+          "barcelona",
+          "snssdk1233",
+          "tiktok",
+          "whatsapp",
+          "spotify",
+          "nflx",
+          "tg",
+          "telegram",
+          "linkedin",
+          "twitch",
+          "googlechrome",
+          "shortcuts",
+          "instagram",
+          "twitter",
+          "fb",
+          "youtube",
+          "reddit",
+          "snapchat",
+          "discord",
+          "pinterest",
+          "barcelona",
+          "snssdk1233",
+          "tiktok",
+          "whatsapp",
+          "spotify",
+          "nflx",
+          "tg",
+          "telegram",
+          "linkedin",
+          "twitch",
+          "googlechrome",
+          "shortcuts"
+        ],
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#070709"
+      },
+      "package": "com.ataturkcech.xvoid",
+      "permissions": [
+        "QUERY_ALL_PACKAGES"
+      ]
+    },
+    "plugins": [
+      "expo-asset",
+      "expo-router",
+      "./plugins/withVoidNative"
+    ],
+    "web": {
+      "bundler": "metro"
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "faba25e9-9e10-4e50-871d-b0e8fc32dfd5"
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "git.ignoreLimitWarning": true,
+  "java.import.gradle.enabled": false,
+  "java.import.exclusions": [
+    "**/node_modules/**",
+    "**/.git/**",
+    "**/build/**"
+  ],
+  "java.project.sourcePaths": [
+    "android/app/src/main/java"
+  ],
+  "java.project.referencedLibraries": [
+    "C:/Users/ataka/AppData/Local/Android/Sdk/platforms/android-36/android.jar",
+    "C:/Users/ataka/.gradle/caches/9.3.1/transforms/63665759bc44fa5b83dd6b6c18b77145/workspace/transformed/react-android-0.86.3-debug/jars/classes.jar",
+    "C:/Users/ataka/.gradle/caches/9.3.1/transforms/dd29849c799951ad0680f4b910344724/workspace/transformed/fbjni-0.7.0/jars/classes.jar",
+    "C:/Users/ataka/.gradle/caches/9.3.1/transforms/de1c630d744e5ad4e4ee2fcc96819808/workspace/transformed/soloader-0.12.1/jars/classes.jar",
+    "android/app/build/tmp/kotlin-classes/debug"
+  ]
+}
