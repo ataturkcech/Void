@@ -240,6 +240,9 @@ export type VoidSettings = {
   antiScrollEnabled: boolean;
   antiScrollMaxCount: number;
   antiScrollDefaultIntention?: string;
+  sessionDurationEnabled?: boolean;
+  dailyPassLimitEnabled?: boolean;
+  dmPassesPerHour?: number;
   appPassLimits?: Record<string, number>;
   customOpeningReasons?: string[];
 };
@@ -382,6 +385,9 @@ export const DEFAULT_SETTINGS: VoidSettings = {
   antiScrollEnabled: true,
   antiScrollMaxCount: 10,
   antiScrollDefaultIntention: 'Message someone',
+  sessionDurationEnabled: true,
+  dailyPassLimitEnabled: true,
+  dmPassesPerHour: 6,
   customOpeningReasons: [
     'Message someone',
     'Post something',

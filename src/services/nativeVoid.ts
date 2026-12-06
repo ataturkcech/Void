@@ -99,6 +99,10 @@ export async function syncAntiScrollSettings(config: {
   enabled?: boolean;
   maxScrollCount?: number;
   defaultIntention?: string;
+  sessionDurationEnabled?: boolean;
+  dailyPassLimitEnabled?: boolean;
+  dmPassesPerHour?: number;
+  perAppMaxScrolls?: Record<string, number>;
 }): Promise<void> {
   try {
     if (Platform.OS === 'android') {
@@ -417,5 +421,62 @@ export async function clearPassExpiredFlag(packageName: string): Promise<void> {
     }
   } catch (error) {
     console.error('Error clearing pass expired flag:', error);
+  }
+}
+
+export async function setDiagnosticsEnabled(enabled: boolean): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    if (typeof VoidNativeModule?.setDiagnosticsEnabled === 'function') {
+      await VoidNativeModule.setDiagnosticsEnabled(enabled);
+    }
+  } catch {}
+}
+
+export async function getDiagnosticsJson(): Promise<string> {
+  if (Platform.OS !== 'android') return '[]';
+  try {
+    if (typeof VoidNativeModule?.getDiagnosticsJson === 'function') {
+      return (await VoidNativeModule.getDiagnosticsJson()) ?? '[]';
+    }
+    return '[]';
+  } catch {
+    return '[]';
+  }
+}
+
+export async function isIgnoringBatteryOptimizations(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  try {
+    if (typeof VoidNativeModule?.isIgnoringBatteryOptimizations === 'function') {
+      return (await VoidNativeModule.isIgnoringBatteryOptimizations()) === true;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export async function openBatteryOptimizationSettings(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  try {
+    if (typeof VoidNativeModule?.openBatteryOptimizationSettings === 'function') {
+      return (await VoidNativeModule.openBatteryOptimizationSettings()) === true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function openOemAutostartSettings(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  try {
+    if (typeof VoidNativeModule?.openOemAutostartSettings === 'function') {
+      return (await VoidNativeModule.openOemAutostartSettings()) === true;
+    }
+    return false;
+  } catch {
+    return false;
   }
 }

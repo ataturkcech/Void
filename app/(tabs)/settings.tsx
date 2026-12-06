@@ -745,50 +745,24 @@ export default function SettingsScreen() {
                   <SettingsItem
                     icon={Clock3}
                     label="Session duration"
-                    value={customDurationsCount > 0 ? 'Custom' : `${settings.passDurationMinutes} min`}
-                    chevron
-                    onPress={() => {
-                      if (customDurationsCount > 0) {
-                        setPerAppDurationModalVisible(true);
-                      } else {
-                        setActivePicker({
-                          type: 'passDurationMinutes',
-                          title: 'Session duration',
-                          subtitle: 'How long access lasts when requested',
-                          unit: 'minutes',
-                          value: settings.passDurationMinutes,
-                          min: 1,
-                          max: 60,
-                          step: 1,
-                          presets: [5, 10, 15, 20, 30, 45, 60],
-                        });
-                      }
-                    }}
+                    right={
+                      <Toggle
+                        value={settings.sessionDurationEnabled !== false}
+                        onValueChange={(v) => updateSettings({ sessionDurationEnabled: v })}
+                      />
+                    }
                   />
                 )}
                 {matchesSearch('limit') && (
                   <SettingsItem
                     icon={Target}
                     label="Daily pass limit"
-                    value={customLimitsCount > 0 ? 'Custom' : `${settings.dailyPassLimit} / day`}
-                    chevron
-                    onPress={() => {
-                      if (customLimitsCount > 0) {
-                        setPerAppPassModalVisible(true);
-                      } else {
-                        setActivePicker({
-                          type: 'dailyPassLimit',
-                          title: 'Default daily passes',
-                          subtitle: 'Session pass allowance per day',
-                          unit: 'passes',
-                          value: settings.dailyPassLimit,
-                          min: 0,
-                          max: 50,
-                          step: 1,
-                          presets: [0, 1, 2, 3, 5, 10, 15, 20],
-                        });
-                      }
-                    }}
+                    right={
+                      <Toggle
+                        value={settings.dailyPassLimitEnabled !== false}
+                        onValueChange={(v) => updateSettings({ dailyPassLimitEnabled: v })}
+                      />
+                    }
                   />
                 )}
                 {matchesSearch('reason') && (
@@ -831,27 +805,6 @@ export default function SettingsScreen() {
                     }
                   />
                 )}
-                {settings.antiScrollEnabled && matchesSearch('scroll') ? (
-                  <SettingsItem
-                    icon={TrendingUp}
-                    label="Scroll trigger threshold"
-                    value={`${settings.antiScrollMaxCount || 10} scrolls`}
-                    chevron
-                    onPress={() =>
-                      setActivePicker({
-                        type: 'antiScrollMaxCount',
-                        title: 'Scroll threshold',
-                        subtitle: 'Number of scrolls before reminder triggers',
-                        unit: 'scrolls' as any,
-                        value: settings.antiScrollMaxCount || 10,
-                        min: 3,
-                        max: 50,
-                        step: 1,
-                        presets: [5, 10, 15, 20, 30],
-                      })
-                    }
-                  />
-                ) : null}
                 {matchesSearch('focus') && (
                   <SettingsItem
                     icon={Briefcase}

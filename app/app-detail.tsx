@@ -287,14 +287,14 @@ export default function AppInfoScreen() {
                 style={styles.rowItem}
                 onPress={() => setShowAntiScrollModal(true)}
                 accessibilityRole="button"
-                accessibilityLabel="Anti-scroll reminder"
+                accessibilityLabel="Scroll trigger threshold"
               >
                 <View style={styles.rowInfo}>
-                  <Text style={styles.rowTitle}>Anti-scroll reminder</Text>
-                  <Text style={styles.rowDesc}>Reminder popup when scrolling</Text>
+                  <Text style={styles.rowTitle}>Scroll trigger threshold</Text>
+                  <Text style={styles.rowDesc}>Swipes in feed before reminder triggers</Text>
                 </View>
                 <View style={styles.rowRight}>
-                  <Text style={styles.rowValue}>{antiScrollMinutes} min</Text>
+                  <Text style={styles.rowValue}>{antiScrollMinutes} scrolls</Text>
                   <Text style={styles.chevron}>›</Text>
                 </View>
               </Pressable>
@@ -379,11 +379,11 @@ export default function AppInfoScreen() {
       {/* Anti-scroll Reminder Modal */}
       <CircularTimePickerModal
         visible={showAntiScrollModal}
-        title="Anti-scroll reminder"
-        unit="minutes"
+        title="Scroll threshold"
+        unit={'scrolls' as any}
         value={antiScrollMinutes}
-        min={1}
-        max={60}
+        min={3}
+        max={50}
         step={1}
         presets={[5, 10, 15, 20, 30]}
         onClose={() => setShowAntiScrollModal(false)}

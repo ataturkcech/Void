@@ -257,15 +257,29 @@ export const useVoidStore = create<VoidStore>()(
         return Math.max(1, state.settings?.passDurationMinutes ?? DEFAULT_SETTINGS.passDurationMinutes);
       },
 
-      setAppAntiScroll: (appId, minutes) => {
+      setAppAntiScroll: (appId, count) => {
         if (!appId) return;
-        const safeMin = Math.max(1, Math.min(60, Math.floor(minutes)));
-        set((s) => ({
-          perAppAntiScroll: {
+        const safeCount = Math.max(3, Math.min(50, Math.floor(count)));
+        set((s) => {
+          const nextPerApp = {
             ...(s.perAppAntiScroll || {}),
-            [appId]: safeMin,
-          },
-        }));
+            [appId]: safeCount,
+          };
+          setTimeout(() => {
+            try {
+              syncAntiScrollSettings({
+                enabled: !!s.settings?.antiScrollEnabled,
+                maxScrollCount: s.settings?.antiScrollMaxCount,
+                defaultIntention: s.settings?.antiScrollDefaultIntention,
+                sessionDurationEnabled: s.settings?.sessionDurationEnabled !== false,
+                dailyPassLimitEnabled: s.settings?.dailyPassLimitEnabled !== false,
+                dmPassesPerHour: s.settings?.dmPassesPerHour ?? 6,
+                perAppMaxScrolls: nextPerApp,
+              });
+            } catch {}
+          }, 0);
+          return { perAppAntiScroll: nextPerApp };
+        });
       },
 
       getAppAntiScroll: (appId) => {
@@ -339,13 +353,17 @@ export const useVoidStore = create<VoidStore>()(
           if ('strictMode' in patch) {
             setTimeout(() => { try { syncStrictMode(!!nextSettings.strictMode); } catch {} }, 0);
           }
-          if ('antiScrollEnabled' in patch || 'antiScrollMaxCount' in patch || 'antiScrollDefaultIntention' in patch) {
+          if ('antiScrollEnabled' in patch || 'antiScrollMaxCount' in patch || 'antiScrollDefaultIntention' in patch || 'sessionDurationEnabled' in patch || 'dailyPassLimitEnabled' in patch || 'dmPassesPerHour' in patch) {
             setTimeout(() => {
               try {
                 syncAntiScrollSettings({
                   enabled: !!nextSettings.antiScrollEnabled,
                   maxScrollCount: nextSettings.antiScrollMaxCount,
                   defaultIntention: nextSettings.antiScrollDefaultIntention,
+                  sessionDurationEnabled: nextSettings.sessionDurationEnabled !== false,
+                  dailyPassLimitEnabled: nextSettings.dailyPassLimitEnabled !== false,
+                  dmPassesPerHour: nextSettings.dmPassesPerHour ?? 6,
+                  perAppMaxScrolls: state.perAppAntiScroll ?? {},
                 });
               } catch {}
             }, 0);
@@ -657,9 +675,10 @@ export const useVoidStore = create<VoidStore>()(
 
       grantPass: (appId) => {
         const state = get();
+        const limitEnabled = state.settings?.dailyPassLimitEnabled !== false;
         const passesUsedToday = getPassesUsedToday(state.dailyPassHistory, appId);
         const appLimit = state.getAppPassLimit(appId);
-        if (passesUsedToday >= appLimit && !state.hasActivePass(appId)) {
+        if (limitEnabled && passesUsedToday >= appLimit && !state.hasActivePass(appId)) {
           return false;
         }
         const now = Date.now();
@@ -796,6 +815,9 @@ export const useVoidStore = create<VoidStore>()(
       },
 
       getDailyPassesRemaining: (appId: string) => {
+        if (get().settings?.dailyPassLimitEnabled === false) {
+          return 999;
+        }
         const limit = get().getAppPassLimit(appId);
         const passesUsed = getPassesUsedToday(get().dailyPassHistory, appId);
         return Math.max(0, limit - passesUsed);
@@ -994,6 +1016,10 @@ export const useVoidStore = create<VoidStore>()(
                 enabled: !!state.settings.antiScrollEnabled,
                 maxScrollCount: state.settings.antiScrollMaxCount,
                 defaultIntention: state.settings.antiScrollDefaultIntention,
+                sessionDurationEnabled: state.settings.sessionDurationEnabled !== false,
+                dailyPassLimitEnabled: state.settings.dailyPassLimitEnabled !== false,
+                dmPassesPerHour: state.settings.dmPassesPerHour ?? 6,
+                perAppMaxScrolls: state.perAppAntiScroll ?? {},
               });
             }
           }
