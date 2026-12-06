@@ -126,6 +126,9 @@ public final class DetectionPipeline {
         boolean inPass = originTracker.isOneItemPassActive(pkg);
 
         counter.tick(pkg, true, cls.state, inPass, nowElapsedMs, currentDayOrdinal);
+        if (inPass && cls.state == SurfaceClassifier.SurfaceState.FEED && cls.rawState == SurfaceClassifier.SurfaceState.FEED) {
+            counter.recordBaselineItem(pkg, cls.activeItemSignature, currentDayOrdinal);
+        }
         boolean swipeCounted = counter.onItemObserved(pkg, true, cls, inPass, currentDayOrdinal);
 
         FeedSessionCounter.PackageCounterState st = counter.getState(pkg, currentDayOrdinal);

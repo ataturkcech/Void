@@ -103,6 +103,13 @@ public final class SurfaceClassifier {
 
         // raw is NOT_FEED or UNKNOWN
         hs.feedCandidateSinceMs = -1L;
+        if (raw.rawState == SurfaceState.NOT_FEED) {
+            // Explicit NOT_FEED (DM, Home, Comments, Profile) exits FEED immediately
+            hs.nonFeedSinceMs = -1L;
+            hs.stableState = SurfaceState.NOT_FEED;
+            return new ClassificationResult(SurfaceState.NOT_FEED, raw.rawState, raw.matchedSignals, raw.activeItemSignature, raw.reason);
+        }
+
         if (hs.stableState == SurfaceState.FEED) {
             if (hs.nonFeedSinceMs < 0L) {
                 hs.nonFeedSinceMs = nowElapsedMs;
@@ -111,7 +118,7 @@ public final class SurfaceClassifier {
                 hs.stableState = raw.rawState;
                 return new ClassificationResult(raw.rawState, raw.rawState, raw.matchedSignals, raw.activeItemSignature, raw.reason);
             }
-            // Stay in FEED during exit hysteresis (~2s), while rawState reflects NOT_FEED/UNKNOWN
+            // Stay in FEED during exit hysteresis (~2s) on transient UNKNOWN
             return new ClassificationResult(SurfaceState.FEED, raw.rawState, raw.matchedSignals, raw.activeItemSignature, "hysteresis_exit_hold");
         }
 

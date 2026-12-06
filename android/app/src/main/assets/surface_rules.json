@@ -61,7 +61,8 @@
           "reel_shelf",
           "shorts_shelf",
           "shorts_shelf_recycler",
-          "watch_player",
+          ":id/watch_player",
+          "next_gen_watch_layout",
           "related_chip_cloud",
           "engagement_panel",
           "comment_composer",
@@ -70,7 +71,7 @@
           "results"
         ],
         "selectedTabLabels": ["home", "subscriptions", "you", "library", "explore"],
-        "activityClasses": ["watchactivity", "searchactivity"],
+        "activityClasses": [".watchactivity", "searchactivity"],
         "textHints": ["add a comment", "subscribe to"]
       },
       "feed": {

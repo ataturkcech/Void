@@ -140,6 +140,15 @@ public final class FeedSessionCounter {
      *
      * Returns true if a new swipe was counted.
      */
+    public synchronized void recordBaselineItem(String pkg, String itemSignature, int currentDayOrdinal) {
+        if (pkg == null || pkg.isEmpty() || itemSignature == null || itemSignature.isEmpty()) return;
+        PackageCounterState st = getState(pkg, currentDayOrdinal);
+        if (st.lastItemSignature.isEmpty()) {
+            st.lastItemSignature = itemSignature;
+            persistPackageState(pkg, st);
+        }
+    }
+
     public synchronized boolean onItemObserved(
             String pkg,
             boolean foregroundAllowed,
