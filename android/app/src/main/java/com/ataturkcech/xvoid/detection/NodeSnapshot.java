@@ -146,6 +146,10 @@ public final class NodeSnapshot {
             for (int i = 0; i < childCount && all.size() < limit; i++) {
                 AccessibilityNodeInfo child = current.info.getChild(i);
                 if (child != null) {
+                    if (!child.isVisibleToUser()) {
+                        try { child.recycle(); } catch (Throwable ignored) {}
+                        continue;
+                    }
                     PendingNode childPending = new PendingNode(child, current.children);
                     queue.add(childPending);
                     all.add(childPending);

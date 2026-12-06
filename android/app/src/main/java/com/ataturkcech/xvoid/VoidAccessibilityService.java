@@ -14,6 +14,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -89,6 +90,7 @@ public class VoidAccessibilityService extends AccessibilityService {
     private long lastInterventionLaunchTime = 0L;
 
     private final Map<String, Long> lastTypingTimeByPkg = new HashMap<>();
+    private final Map<String, Integer> lastPagerIndexByPkg = new HashMap<>();
     private final Set<String> deferredPassExpiryPackages = new HashSet<>();
 
     // Cached launcher & IME packages
@@ -388,6 +390,7 @@ public class VoidAccessibilityService extends AccessibilityService {
             } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
                 scheduleDebouncedTreeEval(getContentDebounceMs());
             } else if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+                recordPagerScrollIndex(event);
                 // Never run a full tree scan on every scroll event; debounce until scroll settles
                 scheduleDebouncedTreeEval(SCROLL_SETTLE_DEBOUNCE_MS);
             }
@@ -566,6 +569,7 @@ public class VoidAccessibilityService extends AccessibilityService {
         // Layer 1 Gate BEFORE scanning UI tree
         ForegroundGate.GateResult gateOnly = foregroundGate.evaluate(selectedApps, nowElapsed, fallbackWindowPkg);
         if (!gateOnly.allowed) {
+            Log.d("VoidDetection", "Gate blocked: " + gateOnly.blockReason + " fg=" + gateOnly.foregroundPackage);
             if (!gateOnly.foregroundPackage.isEmpty()) {
                 feedCounter.pausePackage(gateOnly.foregroundPackage);
             }
@@ -581,7 +585,7 @@ public class VoidAccessibilityService extends AccessibilityService {
             if (root != null) {
                 CharSequence rootPkg = root.getPackageName();
                 if (rootPkg == null || fgPkg.equals(rootPkg.toString())) {
-                    snapshot = NodeSnapshot.fromAccessibilityNode(root, 250);
+                    snapshot = NodeSnapshot.fromAccessibilityNode(root, 400);
                 }
             }
         } catch (Throwable ignored) {
@@ -594,6 +598,8 @@ public class VoidAccessibilityService extends AccessibilityService {
         boolean imeOpen = AppContextDetector.isInputMethodWindowOpen(this);
         ThresholdEngine.LiveSettings liveSettings = readLiveSettings(settingsPkg);
         int maxPassesPerHour = protectedPrefs.getInt("dm_passes_per_hour", OriginTracker.DEFAULT_MAX_PASSES_PER_HOUR);
+        Integer pagerIdxObj = lastPagerIndexByPkg.get(fgPkg);
+        int pagerIndex = pagerIdxObj != null ? pagerIdxObj : -1;
 
         DetectionPipeline.PipelineOutput out = pipeline.processTree(
                 selectedApps,
@@ -604,8 +610,16 @@ public class VoidAccessibilityService extends AccessibilityService {
                 liveSettings,
                 maxPassesPerHour,
                 nowElapsed,
-                FeedSessionCounter.getCurrentDayOrdinal()
+                FeedSessionCounter.getCurrentDayOrdinal(),
+                pagerIndex
         );
+
+        Log.d("VoidDetection", "Eval pkg=" + fgPkg + " state=" + out.classification.state
+                + " raw=" + out.classification.rawState
+                + " signals=" + out.classification.matchedSignals
+                + " swipes=" + pipeline.getCounter().getState(fgPkg, FeedSessionCounter.getCurrentDayOrdinal()).sessionSwipes
+                + "/" + liveSettings.maxSwipeCount
+                + " trigger=" + out.triggerDecision.shouldTrigger);
 
         if (out.classification.state == SurfaceClassifier.SurfaceState.FEED) {
             checkDeferredPassExpiry(settingsPkg, System.currentTimeMillis());
@@ -617,6 +631,32 @@ public class VoidAccessibilityService extends AccessibilityService {
                 lastInterventionLaunchTime = nowWall;
                 cancelPassExpiryTimer();
                 launchInterventionScreen("anti-scroll", settingsPkg, false, true, out.triggerDecision.swipeCount);
+            }
+        }
+    }
+
+    private void recordPagerScrollIndex(AccessibilityEvent event) {
+        if (event == null || event.getPackageName() == null) return;
+        int fromIdx = event.getFromIndex();
+        if (fromIdx < 0) return;
+        String pkg = event.getPackageName().toString();
+        AccessibilityNodeInfo src = null;
+        try {
+            src = event.getSource();
+            if (src == null || src.isEditable()) return;
+            String viewId = src.getViewIdResourceName() != null ? src.getViewIdResourceName().toLowerCase() : "";
+            if (viewId.contains("comment") || viewId.contains("chat") || viewId.contains("direct") || viewId.contains("message")) {
+                return;
+            }
+            android.graphics.Rect bounds = new android.graphics.Rect();
+            src.getBoundsInScreen(bounds);
+            if (bounds.height() >= 800) {
+                lastPagerIndexByPkg.put(pkg, fromIdx);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (src != null) {
+                try { src.recycle(); } catch (Throwable ignored) {}
             }
         }
     }

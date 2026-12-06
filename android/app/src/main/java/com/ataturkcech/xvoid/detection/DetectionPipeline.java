@@ -82,6 +82,21 @@ public final class DetectionPipeline {
             long nowElapsedMs,
             int currentDayOrdinal
     ) {
+        return processTree(protectedPackages, fallbackWindowPkg, activityClass, root, imeOpen, liveSettings, maxPassesPerHour, nowElapsedMs, currentDayOrdinal, -1);
+    }
+
+    public synchronized PipelineOutput processTree(
+            Set<String> protectedPackages,
+            String fallbackWindowPkg,
+            String activityClass,
+            NodeSnapshot root,
+            boolean imeOpen,
+            ThresholdEngine.LiveSettings liveSettings,
+            int maxPassesPerHour,
+            long nowElapsedMs,
+            int currentDayOrdinal,
+            int pagerIndex
+    ) {
         ForegroundGate.GateResult gateResult = gate.evaluate(protectedPackages, nowElapsedMs, fallbackWindowPkg);
         if (!gateResult.allowed) {
             if (!gateResult.foregroundPackage.isEmpty()) {
@@ -103,6 +118,10 @@ public final class DetectionPipeline {
         SurfaceClassifier.SurfaceState prevState = lastLoggedStateByPkg.getOrDefault(pkg, SurfaceClassifier.SurfaceState.UNKNOWN);
 
         SurfaceClassifier.ClassificationResult cls = classifier.classify(pkg, activityClass, root, imeOpen, nowElapsedMs);
+        if (pagerIndex >= 0 && cls.state == SurfaceClassifier.SurfaceState.FEED && cls.rawState == SurfaceClassifier.SurfaceState.FEED) {
+            String augmentedSig = cls.activeItemSignature + "|idx:" + pagerIndex;
+            cls = new SurfaceClassifier.ClassificationResult(cls.state, cls.rawState, cls.matchedSignals, augmentedSig, cls.reason);
+        }
 
         if (cls.state != prevState) {
             lastLoggedStateByPkg.put(pkg, cls.state);

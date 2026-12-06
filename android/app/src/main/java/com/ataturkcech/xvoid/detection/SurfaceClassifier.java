@@ -48,7 +48,7 @@ public final class SurfaceClassifier {
         long nonFeedSinceMs = -1L;
     }
 
-    private static final int MAX_SCAN_NODES = 250;
+    private static final int MAX_SCAN_NODES = 400;
 
     private final RuleStore ruleStore;
     private final Map<String, HysteresisState> hysteresisByPkg = new HashMap<>();
