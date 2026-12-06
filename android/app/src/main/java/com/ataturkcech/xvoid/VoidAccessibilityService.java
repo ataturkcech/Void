@@ -13,9 +13,23 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
+
+import com.ataturkcech.xvoid.detection.AppPackageRegistry;
+import com.ataturkcech.xvoid.detection.DetectionPipeline;
+import com.ataturkcech.xvoid.detection.DiagnosticsLogger;
+import com.ataturkcech.xvoid.detection.FeedSessionCounter;
+import com.ataturkcech.xvoid.detection.ForegroundGate;
+import com.ataturkcech.xvoid.detection.NodeSnapshot;
+import com.ataturkcech.xvoid.detection.OriginTracker;
+import com.ataturkcech.xvoid.detection.RuleStore;
+import com.ataturkcech.xvoid.detection.SurfaceClassifier;
+import com.ataturkcech.xvoid.detection.ThresholdEngine;
 
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -40,12 +54,11 @@ public class VoidAccessibilityService extends AccessibilityService {
     private static final int MAX_TIMESTAMPS_PER_APP = 2000;
 
     private static final long DETOX_DEBOUNCE_MS = 1000L;
-    private static final long SCROLL_STREAM_GAP_MS = 350L;
-    private static final long SCROLL_GESTURE_COOLDOWN_MS = 850L;
-    private static final long SCROLL_IDLE_RESET_MS = 60_000L;
     private static final long TRANSIENT_INTERVENTION_GUARD_MS = 1500L;
     private static final long TYPING_GRACE_MS = 4000L;
-    private static final long CONTENT_EVAL_THROTTLE_MS = 350L;
+    private static final long CONTENT_DEBOUNCE_MS = 300L;
+    private static final long SCROLL_SETTLE_DEBOUNCE_MS = 150L;
+    private static final long TICK_INTERVAL_MS = 1000L;
 
     private static volatile VoidAccessibilityService instance;
 
@@ -53,19 +66,28 @@ public class VoidAccessibilityService extends AccessibilityService {
     private Runnable pendingPassExpiryRunnable = null;
     private String scheduledPassPkg = null;
 
+    // Layered detection pipeline (Layers 1-5 + Diagnostics)
+    private ForegroundGate foregroundGate;
+    private RuleStore ruleStore;
+    private SurfaceClassifier surfaceClassifier;
+    private OriginTracker originTracker;
+    private FeedSessionCounter feedCounter;
+    private ThresholdEngine thresholdEngine;
+    private DiagnosticsLogger diagnosticsLogger;
+    private DetectionPipeline pipeline;
+
+    // Debounced tree evaluation & periodic time tick
+    private Runnable pendingTreeEvalRunnable = null;
+    private Runnable periodicTickRunnable = null;
+    private String lastObservedActivityClass = "";
+    private long lastSystemUiElapsedMs = 0L;
+
     // Tracks the real non-transient app currently in the foreground
     private String currentForegroundPackage = "";
     private long lastDetoxLaunchTime = 0L;
     private String lastDetoxLaunchPkg = "";
     private long lastInterventionLaunchTime = 0L;
 
-    // Per-app anti-scroll & context state
-    private final Map<String, Integer> scrollCounts = new HashMap<>();
-    private final Map<String, Long> lastRawScrollTimeByPkg = new HashMap<>();
-    private final Map<String, Long> lastCountedScrollTimeByPkg = new HashMap<>();
-    private final Map<String, Long> antiScrollSnoozeUntil = new HashMap<>();
-    private final Map<String, AppContextDetector.ScreenContext> contextByPkg = new HashMap<>();
-    private final Map<String, Long> lastContextEvalTimeByPkg = new HashMap<>();
     private final Map<String, Long> lastTypingTimeByPkg = new HashMap<>();
     private final Set<String> deferredPassExpiryPackages = new HashSet<>();
 
@@ -84,7 +106,7 @@ public class VoidAccessibilityService extends AccessibilityService {
         try {
             SharedPreferences prefs = context.getSharedPreferences(PREFS_PROTECTED_APPS, Context.MODE_PRIVATE);
             prefs.edit().putStringSet(KEY_PROTECTED_PACKAGES, new HashSet<>(packages)).commit();
-        } catch (Exception e) {
+        } catch (Exception ignored) {
         }
     }
 
@@ -92,9 +114,11 @@ public class VoidAccessibilityService extends AccessibilityService {
         VoidAccessibilityService service = instance;
         if (service == null || packageName == null) return;
         service.mainHandler.post(() -> {
-            service.resetScrollTracking(packageName);
+            service.resetSessionForPackage(packageName);
             service.deferredPassExpiryPackages.remove(packageName);
-            service.schedulePassExpiryTimer(packageName, bypassExpiryMs);
+            if (bypassExpiryMs > System.currentTimeMillis()) {
+                service.schedulePassExpiryTimer(packageName, bypassExpiryMs);
+            }
         });
     }
 
@@ -105,8 +129,7 @@ public class VoidAccessibilityService extends AccessibilityService {
             if (packageName.equals(service.scheduledPassPkg)) {
                 service.cancelPassExpiryTimer();
             }
-            service.resetScrollTracking(packageName);
-            service.antiScrollSnoozeUntil.remove(packageName);
+            service.resetSessionForPackage(packageName);
             service.deferredPassExpiryPackages.remove(packageName);
         });
     }
@@ -125,21 +148,33 @@ public class VoidAccessibilityService extends AccessibilityService {
     public static void onEnableAntiScroll(String packageName) {
         VoidAccessibilityService service = instance;
         if (service == null || packageName == null) return;
-        service.mainHandler.post(() -> service.resetScrollTracking(packageName));
+        service.mainHandler.post(() -> {
+            if (service.thresholdEngine != null) {
+                service.thresholdEngine.markOverlayClosedWithoutGrace(packageName);
+            }
+        });
     }
 
     public static void onResetScrollCount(String packageName) {
+        // Intentionally does NOT reset counters when overlay is dismissed repeatedly.
+        // Only marks overlay closed so double overlays are prevented.
         VoidAccessibilityService service = instance;
         if (service == null || packageName == null) return;
-        service.mainHandler.post(() -> service.resetScrollTracking(packageName));
+        service.mainHandler.post(() -> {
+            if (service.thresholdEngine != null) {
+                service.thresholdEngine.markOverlayClosedWithoutGrace(packageName);
+            }
+        });
     }
 
     public static void onSetAntiScrollTimer(String packageName, long snoozeUntilMs, long updatedBypassExpiryMs) {
         VoidAccessibilityService service = instance;
         if (service == null || packageName == null) return;
         service.mainHandler.post(() -> {
-            service.antiScrollSnoozeUntil.put(packageName, snoozeUntilMs);
-            service.resetScrollTracking(packageName);
+            long graceMs = Math.max(ThresholdEngine.DEFAULT_GRACE_WINDOW_MS, snoozeUntilMs - System.currentTimeMillis());
+            if (service.thresholdEngine != null) {
+                service.thresholdEngine.markInterventionDismissed(packageName, graceMs, SystemClock.elapsedRealtime());
+            }
             service.deferredPassExpiryPackages.remove(packageName);
             if (updatedBypassExpiryMs > System.currentTimeMillis()) {
                 service.schedulePassExpiryTimer(packageName, updatedBypassExpiryMs);
@@ -147,24 +182,73 @@ public class VoidAccessibilityService extends AccessibilityService {
         });
     }
 
-    private void resetScrollTracking(String packageName) {
-        scrollCounts.put(packageName, 0);
-        lastRawScrollTimeByPkg.remove(packageName);
-        lastCountedScrollTimeByPkg.remove(packageName);
+    public static void setDiagnosticsEnabled(boolean enabled) {
+        VoidAccessibilityService service = instance;
+        if (service != null && service.diagnosticsLogger != null) {
+            service.diagnosticsLogger.setEnabled(enabled);
+        }
+    }
+
+    public static String getDiagnosticsJson() {
+        VoidAccessibilityService service = instance;
+        if (service != null && service.diagnosticsLogger != null) {
+            return service.diagnosticsLogger.exportJson();
+        }
+        return "[]";
+    }
+
+    public static boolean updateSurfaceRulesJson(String json) {
+        VoidAccessibilityService service = instance;
+        if (service != null && service.ruleStore != null) {
+            return service.ruleStore.updateRules(json).success;
+        }
+        return false;
+    }
+
+    private void resetSessionForPackage(String packageName) {
+        if (feedCounter != null) {
+            feedCounter.resetSession(packageName, FeedSessionCounter.getCurrentDayOrdinal());
+        }
+        if (thresholdEngine != null) {
+            thresholdEngine.startNewSession(packageName, readLiveSettings(packageName));
+        }
+        if (originTracker != null) {
+            originTracker.resetPackage(packageName);
+        }
     }
 
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        initPipeline();
         refreshSystemPackageCaches();
         registerScreenReceiver();
+        startPeriodicTick();
+    }
+
+    private void initPipeline() {
+        foregroundGate = new ForegroundGate(this);
+        ruleStore = new RuleStore(this);
+        surfaceClassifier = new SurfaceClassifier(ruleStore);
+        originTracker = new OriginTracker();
+        feedCounter = new FeedSessionCounter(new FeedSessionCounter.SharedPrefsCounterStorage(this));
+        thresholdEngine = new ThresholdEngine();
+        diagnosticsLogger = new DiagnosticsLogger(this);
+        SharedPreferences prefs = getSharedPreferences(PREFS_PROTECTED_APPS, MODE_PRIVATE);
+        diagnosticsLogger.setEnabled(prefs.getBoolean("diagnostics_enabled", false));
+        pipeline = new DetectionPipeline(foregroundGate, surfaceClassifier, originTracker, feedCounter, thresholdEngine, diagnosticsLogger);
     }
 
     @Override
     public void onDestroy() {
         cancelPassExpiryTimer();
+        stopPeriodicTick();
+        cancelPendingTreeEval();
         unregisterScreenReceiver();
+        if (diagnosticsLogger != null) {
+            diagnosticsLogger.logWatchdogEvent("accessibility_service_destroyed", "onDestroy", SystemClock.elapsedRealtime());
+        }
         if (instance == this) {
             instance = null;
         }
@@ -179,6 +263,13 @@ public class VoidAccessibilityService extends AccessibilityService {
                 public void onReceive(Context context, Intent intent) {
                     if (intent != null && Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
                         cancelPassExpiryTimer();
+                        cancelPendingTreeEval();
+                        if (feedCounter != null && !currentForegroundPackage.isEmpty()) {
+                            feedCounter.pausePackage(currentForegroundPackage);
+                        }
+                        if (foregroundGate != null) {
+                            foregroundGate.resetCache();
+                        }
                         currentForegroundPackage = "";
                     }
                 }
@@ -282,26 +373,34 @@ public class VoidAccessibilityService extends AccessibilityService {
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         try {
-            if (event == null) return;
+            if (event == null || pipeline == null) return;
             int eventType = event.getEventType();
 
             if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 handleWindowStateChanged(event);
             } else if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
-                handleViewClicked(event);
+                scheduleDebouncedTreeEval(SCROLL_SETTLE_DEBOUNCE_MS);
             } else if (eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
                     || eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
                 handleTypingOrFocus(event);
             } else if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-                handleWindowsChanged();
+                scheduleDebouncedTreeEval(CONTENT_DEBOUNCE_MS);
             } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-                handleWindowContentChanged(event);
+                scheduleDebouncedTreeEval(getContentDebounceMs());
             } else if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-                handleViewScrolled(event);
+                // Never run a full tree scan on every scroll event; debounce until scroll settles
+                scheduleDebouncedTreeEval(SCROLL_SETTLE_DEBOUNCE_MS);
             }
         } catch (Throwable t) {
             // Never crash accessibility service
         }
+    }
+
+    private long getContentDebounceMs() {
+        if (ruleStore != null && ruleStore.getActiveRuleSet() != null) {
+            return Math.max(100L, ruleStore.getActiveRuleSet().contentDebounceMs);
+        }
+        return CONTENT_DEBOUNCE_MS;
     }
 
     private void handleWindowStateChanged(AccessibilityEvent event) {
@@ -313,209 +412,300 @@ public class VoidAccessibilityService extends AccessibilityService {
 
         refreshSystemPackageCaches();
 
-        // Ignore transient overlays (keyboards, notification shade, share sheets, permission dialogs)
-        // so they never break the active app session or cause a false "new open" when dismissed.
+        if ("com.android.systemui".equals(launchedPackage)) {
+            lastSystemUiElapsedMs = SystemClock.elapsedRealtime();
+            return;
+        }
+
         if (isTransientSystemPackage(launchedPackage)) {
             return;
         }
 
-        String myPackage = getPackageName();
-        long now = System.currentTimeMillis();
+        if (event.getClassName() != null) {
+            lastObservedActivityClass = event.getClassName().toString();
+        }
 
-        // User switched to Void itself
+        String myPackage = getPackageName();
+        long nowWall = System.currentTimeMillis();
+        long nowElapsed = SystemClock.elapsedRealtime();
+
         if (launchedPackage.equals(myPackage)) {
+            if (feedCounter != null && !currentForegroundPackage.isEmpty()) {
+                feedCounter.pausePackage(currentForegroundPackage);
+            }
             currentForegroundPackage = myPackage;
             cancelPassExpiryTimer();
             return;
         }
 
-        // User went to Home / Launcher
         if (isLauncherPackage(launchedPackage)) {
+            if (feedCounter != null && !currentForegroundPackage.isEmpty()) {
+                feedCounter.pausePackage(currentForegroundPackage);
+            }
             currentForegroundPackage = launchedPackage;
             cancelPassExpiryTimer();
             return;
         }
 
-        // Check if this is a real app transition vs an intra-app window change (comments, dialogs, sheets)
         boolean isRealAppOpen = !launchedPackage.equals(currentForegroundPackage);
 
         SharedPreferences protectedPrefs = getSharedPreferences(PREFS_PROTECTED_APPS, MODE_PRIVATE);
         boolean detoxEnabled = protectedPrefs.getBoolean(KEY_DETOX_ENABLED, true);
-        Set<String> protectedApps = protectedPrefs.getStringSet(KEY_PROTECTED_PACKAGES, new HashSet<String>());
-        boolean isProtected = detoxEnabled && protectedApps != null && protectedApps.contains(launchedPackage);
+        Set<String> selectedApps = protectedPrefs.getStringSet(KEY_PROTECTED_PACKAGES, new HashSet<String>());
+        Set<String> expandedProtected = AppPackageRegistry.expandProtectedPackages(selectedApps);
+        boolean isProtected = detoxEnabled && expandedProtected.contains(launchedPackage);
 
         if (!isRealAppOpen) {
-            // User is ALREADY inside this app (e.g. opened DMs, comments, profile, or dismissed a dialog).
-            // Update screen context from window class and active hierarchy.
-            AppContextDetector.ScreenContext classCtx = AppContextDetector.classifyWindowClassName(event.getClassName());
-            if (classCtx != AppContextDetector.ScreenContext.UNKNOWN) {
-                updatePackageContext(launchedPackage, classCtx, now);
-            } else {
-                refreshPackageContext(launchedPackage, now, true);
-            }
-
-            // NEVER show the detox screen here. Only check if an active pass has expired while outside messaging.
-            if (isProtected && (now - lastInterventionLaunchTime >= TRANSIENT_INTERVENTION_GUARD_MS)) {
-                SharedPreferences bypassPrefs = getSharedPreferences(PREFS_BYPASS, MODE_PRIVATE);
-                long bypassUntil = bypassPrefs.getLong("bypass_until_" + launchedPackage, 0L);
-                if (bypassUntil > 0L) {
-                    if (now >= bypassUntil) {
-                        if (isMessagingContextActive(launchedPackage, now)) {
-                            deferredPassExpiryPackages.add(launchedPackage);
-                        } else {
-                            deferredPassExpiryPackages.remove(launchedPackage);
-                            triggerPassExpired(launchedPackage, bypassPrefs);
-                        }
-                    } else if (!launchedPackage.equals(scheduledPassPkg)) {
-                        schedulePassExpiryTimer(launchedPackage, bypassUntil);
-                    }
-                }
-            }
+            scheduleDebouncedTreeEval(SCROLL_SETTLE_DEBOUNCE_MS);
+            checkPassExpiryOnIntraAppWindow(launchedPackage, isProtected, nowWall);
             return;
         }
 
         // Real transition into a different app
         cancelPassExpiryTimer();
+        boolean fromNotification = (nowElapsed - lastSystemUiElapsedMs) < 2000L;
+        pipeline.onAppTransition(currentForegroundPackage, launchedPackage, fromNotification);
+
         currentForegroundPackage = launchedPackage;
         deferredPassExpiryPackages.remove(launchedPackage);
         lastTypingTimeByPkg.remove(launchedPackage);
-
-        AppContextDetector.ScreenContext initialCtx = AppContextDetector.classifyWindowClassName(event.getClassName());
-        if (initialCtx == AppContextDetector.ScreenContext.UNKNOWN) {
-            initialCtx = AppContextDetector.inspectActiveWindow(this, launchedPackage);
-        }
-        if (initialCtx != AppContextDetector.ScreenContext.UNKNOWN) {
-            contextByPkg.put(launchedPackage, initialCtx);
-            lastContextEvalTimeByPkg.put(launchedPackage, now);
-        } else {
-            contextByPkg.put(launchedPackage, AppContextDetector.isMessagingOnlyPackage(launchedPackage)
-                    ? AppContextDetector.ScreenContext.MESSAGING
-                    : AppContextDetector.ScreenContext.FEED);
-        }
 
         if (!isProtected) {
             return;
         }
 
+        String settingsPkg = AppPackageRegistry.resolveSettingsPackage(launchedPackage, selectedApps);
         SharedPreferences bypassPrefs = getSharedPreferences(PREFS_BYPASS, MODE_PRIVATE);
-        long bypassUntil = bypassPrefs.getLong("bypass_until_" + launchedPackage, 0L);
+        long bypassUntil = bypassPrefs.getLong("bypass_until_" + settingsPkg, 0L);
 
-        if (now < bypassUntil) {
-            // Active valid pass exists: allow app and ensure expiration timer is scheduled
-            schedulePassExpiryTimer(launchedPackage, bypassUntil);
+        boolean sessionDurationEnabled = protectedPrefs.getBoolean("session_duration_enabled", true);
+        if (!sessionDurationEnabled || nowWall < bypassUntil) {
+            if (sessionDurationEnabled && nowWall < bypassUntil) {
+                schedulePassExpiryTimer(settingsPkg, bypassUntil);
+            }
+            scheduleDebouncedTreeEval(SCROLL_SETTLE_DEBOUNCE_MS);
             return;
         }
 
         // No active pass on a real app open -> show Detox screen
-        if (launchedPackage.equals(lastDetoxLaunchPkg) && (now - lastDetoxLaunchTime < DETOX_DEBOUNCE_MS)) {
+        if (launchedPackage.equals(lastDetoxLaunchPkg) && (nowWall - lastDetoxLaunchTime < DETOX_DEBOUNCE_MS)) {
             return;
         }
         lastDetoxLaunchPkg = launchedPackage;
-        lastDetoxLaunchTime = now;
-        lastInterventionLaunchTime = now;
+        lastDetoxLaunchTime = nowWall;
+        lastInterventionLaunchTime = nowWall;
 
-        incrementMetricsData(launchedPackage);
-        launchInterventionScreen("detox", launchedPackage, false, false, 0);
+        incrementMetricsData(settingsPkg);
+        launchInterventionScreen("detox", settingsPkg, false, false, 0);
     }
 
-    private void handleViewClicked(AccessibilityEvent event) {
-        String pkg = resolveActiveAppPackage(event);
-        if (pkg == null) return;
-
-        long now = System.currentTimeMillis();
-        AppContextDetector.ScreenContext clickCtx = AppContextDetector.classifyClickEvent(event);
-        if (clickCtx == AppContextDetector.ScreenContext.FEED) {
-            // User explicitly clicked Feed / Home / Reels / Explore -> turn anti-scroll ON & check deferred pass
-            lastTypingTimeByPkg.remove(pkg);
-            updatePackageContext(pkg, AppContextDetector.ScreenContext.FEED, now);
-            checkDeferredPassExpiry(pkg, now);
-        } else if (clickCtx == AppContextDetector.ScreenContext.MESSAGING) {
-            updatePackageContext(pkg, AppContextDetector.ScreenContext.MESSAGING, now);
-        } else {
-            // Re-evaluate window slightly after click in case navigation changed
-            refreshPackageContext(pkg, now, false);
-        }
-    }
-
-    private void handleTypingOrFocus(AccessibilityEvent event) {
-        String pkg = resolveActiveAppPackage(event);
-        if (pkg == null) return;
-
-        if (AppContextDetector.isEditableTypingEvent(event)) {
-            long now = System.currentTimeMillis();
-            lastTypingTimeByPkg.put(pkg, now);
-            updatePackageContext(pkg, AppContextDetector.ScreenContext.MESSAGING, now);
-        }
-    }
-
-    private void handleWindowsChanged() {
-        String pkg = currentForegroundPackage;
-        if (!isTrackableAppPackage(pkg)) return;
-
-        long now = System.currentTimeMillis();
-        if (AppContextDetector.isInputMethodWindowOpen(this)) {
-            lastTypingTimeByPkg.put(pkg, now);
-            updatePackageContext(pkg, AppContextDetector.ScreenContext.MESSAGING, now);
-        } else {
-            refreshPackageContext(pkg, now, true);
-        }
-    }
-
-    private void handleWindowContentChanged(AccessibilityEvent event) {
-        String pkg = resolveActiveAppPackage(event);
-        if (pkg == null) return;
-
-        long now = System.currentTimeMillis();
-        Long lastEval = lastContextEvalTimeByPkg.get(pkg);
-        if (lastEval != null && (now - lastEval < CONTENT_EVAL_THROTTLE_MS)) {
+    private void checkPassExpiryOnIntraAppWindow(String launchedPackage, boolean isProtected, long nowWall) {
+        if (!isProtected || (nowWall - lastInterventionLaunchTime < TRANSIENT_INTERVENTION_GUARD_MS)) {
             return;
         }
-        refreshPackageContext(pkg, now, true);
-    }
-
-    private String resolveActiveAppPackage(AccessibilityEvent event) {
-        if (event == null) return null;
-        CharSequence pkgChar = event.getPackageName();
-        if (pkgChar == null) return null;
-        String pkg = pkgChar.toString();
-        if (pkg.isEmpty() || !pkg.equals(currentForegroundPackage)) {
-            return null;
-        }
-        return isTrackableAppPackage(pkg) ? pkg : null;
-    }
-
-    private boolean isTrackableAppPackage(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return false;
-        if (pkg.equals(getPackageName()) || isLauncherPackage(pkg) || isTransientSystemPackage(pkg)) {
-            return false;
-        }
         SharedPreferences protectedPrefs = getSharedPreferences(PREFS_PROTECTED_APPS, MODE_PRIVATE);
-        Set<String> protectedApps = protectedPrefs.getStringSet(KEY_PROTECTED_PACKAGES, new HashSet<String>());
-        return protectedApps != null && protectedApps.contains(pkg);
-    }
+        if (!protectedPrefs.getBoolean("session_duration_enabled", true)) {
+            return;
+        }
+        Set<String> selectedApps = protectedPrefs.getStringSet(KEY_PROTECTED_PACKAGES, new HashSet<String>());
+        String settingsPkg = AppPackageRegistry.resolveSettingsPackage(launchedPackage, selectedApps);
 
-    private void refreshPackageContext(String pkg, long now, boolean checkDeferred) {
-        lastContextEvalTimeByPkg.put(pkg, now);
-        AppContextDetector.ScreenContext detected = AppContextDetector.inspectActiveWindow(this, pkg);
-        if (detected != AppContextDetector.ScreenContext.UNKNOWN) {
-            updatePackageContext(pkg, detected, now);
-            if (checkDeferred && detected == AppContextDetector.ScreenContext.FEED) {
-                checkDeferredPassExpiry(pkg, now);
+        SharedPreferences bypassPrefs = getSharedPreferences(PREFS_BYPASS, MODE_PRIVATE);
+        long bypassUntil = bypassPrefs.getLong("bypass_until_" + settingsPkg, 0L);
+        if (bypassUntil > 0L) {
+            if (nowWall >= bypassUntil) {
+                if (isMessagingOrTypingActive(launchedPackage, nowWall)) {
+                    deferredPassExpiryPackages.add(settingsPkg);
+                } else {
+                    deferredPassExpiryPackages.remove(settingsPkg);
+                    triggerPassExpired(settingsPkg, bypassPrefs);
+                }
+            } else if (!settingsPkg.equals(scheduledPassPkg)) {
+                schedulePassExpiryTimer(settingsPkg, bypassUntil);
             }
         }
     }
 
-    private void updatePackageContext(String pkg, AppContextDetector.ScreenContext newCtx, long now) {
-        AppContextDetector.ScreenContext prev = contextByPkg.get(pkg);
-        contextByPkg.put(pkg, newCtx);
-        lastContextEvalTimeByPkg.put(pkg, now);
-        if (prev == AppContextDetector.ScreenContext.MESSAGING && newCtx == AppContextDetector.ScreenContext.FEED) {
-            // Returning from messages to feed: clear stale gesture timestamps so next swipe starts cleanly
-            lastRawScrollTimeByPkg.remove(pkg);
+    private void handleTypingOrFocus(AccessibilityEvent event) {
+        if (event.getPackageName() == null) return;
+        String pkg = event.getPackageName().toString();
+        if (!pkg.equals(currentForegroundPackage)) return;
+
+        if (AppContextDetector.isEditableTypingEvent(event)) {
+            lastTypingTimeByPkg.put(pkg, System.currentTimeMillis());
         }
     }
 
-    private boolean isMessagingContextActive(String pkg, long now) {
+    private void scheduleDebouncedTreeEval(long delayMs) {
+        if (pendingTreeEvalRunnable != null) {
+            return;
+        }
+        pendingTreeEvalRunnable = () -> {
+            pendingTreeEvalRunnable = null;
+            evaluateActiveWindowWithGate();
+        };
+        mainHandler.postDelayed(pendingTreeEvalRunnable, delayMs);
+    }
+
+    private void cancelPendingTreeEval() {
+        if (pendingTreeEvalRunnable != null) {
+            mainHandler.removeCallbacks(pendingTreeEvalRunnable);
+            pendingTreeEvalRunnable = null;
+        }
+    }
+
+    private void evaluateActiveWindowWithGate() {
+        if (pipeline == null) return;
+        SharedPreferences protectedPrefs = getSharedPreferences(PREFS_PROTECTED_APPS, MODE_PRIVATE);
+        Set<String> selectedApps = protectedPrefs.getStringSet(KEY_PROTECTED_PACKAGES, new HashSet<String>());
+        if (selectedApps == null || selectedApps.isEmpty()) return;
+
+        String fallbackWindowPkg = findVisibleProtectedWindowPackage(selectedApps);
+        long nowElapsed = SystemClock.elapsedRealtime();
+
+        // Layer 1 Gate BEFORE scanning UI tree
+        ForegroundGate.GateResult gateOnly = foregroundGate.evaluate(selectedApps, nowElapsed, fallbackWindowPkg);
+        if (!gateOnly.allowed) {
+            if (!gateOnly.foregroundPackage.isEmpty()) {
+                feedCounter.pausePackage(gateOnly.foregroundPackage);
+            }
+            return;
+        }
+
+        String fgPkg = gateOnly.foregroundPackage;
+        String settingsPkg = AppPackageRegistry.resolveSettingsPackage(fgPkg, selectedApps);
+        AccessibilityNodeInfo root = null;
+        NodeSnapshot snapshot = null;
+        try {
+            root = getRootInActiveWindow();
+            if (root != null) {
+                CharSequence rootPkg = root.getPackageName();
+                if (rootPkg == null || fgPkg.equals(rootPkg.toString())) {
+                    snapshot = NodeSnapshot.fromAccessibilityNode(root, 120);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (root != null) {
+                try { root.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+
+        boolean imeOpen = AppContextDetector.isInputMethodWindowOpen(this);
+        ThresholdEngine.LiveSettings liveSettings = readLiveSettings(settingsPkg);
+        int maxPassesPerHour = protectedPrefs.getInt("dm_passes_per_hour", OriginTracker.DEFAULT_MAX_PASSES_PER_HOUR);
+
+        DetectionPipeline.PipelineOutput out = pipeline.processTree(
+                selectedApps,
+                fallbackWindowPkg,
+                lastObservedActivityClass,
+                snapshot,
+                imeOpen,
+                liveSettings,
+                maxPassesPerHour,
+                nowElapsed,
+                FeedSessionCounter.getCurrentDayOrdinal()
+        );
+
+        if (out.classification.state == SurfaceClassifier.SurfaceState.FEED) {
+            checkDeferredPassExpiry(settingsPkg, System.currentTimeMillis());
+        }
+
+        if (out.triggerDecision.shouldTrigger) {
+            long nowWall = System.currentTimeMillis();
+            if (nowWall - lastInterventionLaunchTime >= TRANSIENT_INTERVENTION_GUARD_MS) {
+                lastInterventionLaunchTime = nowWall;
+                cancelPassExpiryTimer();
+                launchInterventionScreen("anti-scroll", settingsPkg, false, true, out.triggerDecision.swipeCount);
+            }
+        }
+    }
+
+    /**
+     * Supports split-screen and Picture-in-Picture by scanning interactive windows for protected packages.
+     */
+    private String findVisibleProtectedWindowPackage(Set<String> selectedApps) {
+        try {
+            Set<String> expanded = AppPackageRegistry.expandProtectedPackages(selectedApps);
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null || win.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                    AccessibilityNodeInfo root = win.getRoot();
+                    if (root != null) {
+                        try {
+                            CharSequence pkg = root.getPackageName();
+                            if (pkg != null && expanded.contains(pkg.toString())) {
+                                return pkg.toString();
+                            }
+                        } finally {
+                            try { root.recycle(); } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return currentForegroundPackage;
+    }
+
+    private ThresholdEngine.LiveSettings readLiveSettings(String settingsPkg) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_PROTECTED_APPS, MODE_PRIVATE);
+        boolean enabled = prefs.getBoolean("anti_scroll_enabled", true);
+        int globalMax = prefs.getInt("anti_scroll_max_count", 10);
+        int perAppMax = prefs.getInt("anti_scroll_per_app_" + settingsPkg, globalMax);
+        long maxTimeMs = prefs.getLong("anti_scroll_max_time_ms_" + settingsPkg, 0L);
+        boolean strictMode = prefs.getBoolean(KEY_STRICT_MODE, false);
+        return new ThresholdEngine.LiveSettings(enabled, Math.max(1, perAppMax), maxTimeMs, !strictMode);
+    }
+
+    private void startPeriodicTick() {
+        stopPeriodicTick();
+        periodicTickRunnable = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (pipeline != null && !currentForegroundPackage.isEmpty()
+                            && !currentForegroundPackage.equals(getPackageName())) {
+                        SharedPreferences prefs = getSharedPreferences(PREFS_PROTECTED_APPS, MODE_PRIVATE);
+                        Set<String> selectedApps = prefs.getStringSet(KEY_PROTECTED_PACKAGES, new HashSet<String>());
+                        if (selectedApps != null && !selectedApps.isEmpty()) {
+                            String fallbackPkg = findVisibleProtectedWindowPackage(selectedApps);
+                            String settingsPkg = AppPackageRegistry.resolveSettingsPackage(currentForegroundPackage, selectedApps);
+                            ThresholdEngine.LiveSettings liveSettings = readLiveSettings(settingsPkg);
+                            ThresholdEngine.TriggerDecision decision = pipeline.tickOnly(
+                                    selectedApps,
+                                    fallbackPkg,
+                                    liveSettings,
+                                    SystemClock.elapsedRealtime(),
+                                    FeedSessionCounter.getCurrentDayOrdinal()
+                            );
+                            if (decision.shouldTrigger) {
+                                long nowWall = System.currentTimeMillis();
+                                if (nowWall - lastInterventionLaunchTime >= TRANSIENT_INTERVENTION_GUARD_MS) {
+                                    lastInterventionLaunchTime = nowWall;
+                                    cancelPassExpiryTimer();
+                                    launchInterventionScreen("anti-scroll", settingsPkg, false, true, decision.swipeCount);
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                mainHandler.postDelayed(this, TICK_INTERVAL_MS);
+            }
+        };
+        mainHandler.postDelayed(periodicTickRunnable, TICK_INTERVAL_MS);
+    }
+
+    private void stopPeriodicTick() {
+        if (periodicTickRunnable != null) {
+            mainHandler.removeCallbacks(periodicTickRunnable);
+            periodicTickRunnable = null;
+        }
+    }
+
+    private boolean isMessagingOrTypingActive(String pkg, long nowWall) {
         if (AppContextDetector.isMessagingOnlyPackage(pkg)) {
             return true;
         }
@@ -523,131 +713,27 @@ public class VoidAccessibilityService extends AccessibilityService {
             return true;
         }
         Long lastTyping = lastTypingTimeByPkg.get(pkg);
-        if (lastTyping != null && (now - lastTyping < TYPING_GRACE_MS)) {
+        if (lastTyping != null && (nowWall - lastTyping < TYPING_GRACE_MS)) {
             return true;
         }
-        AppContextDetector.ScreenContext ctx = contextByPkg.get(pkg);
-        return ctx == AppContextDetector.ScreenContext.MESSAGING;
+        return originTracker != null && originTracker.getCurrentOrigin(pkg) == OriginTracker.Origin.DM;
     }
 
-    private void checkDeferredPassExpiry(String pkg, long now) {
-        if (!deferredPassExpiryPackages.contains(pkg)) {
-            return;
-        }
-        if (isMessagingContextActive(pkg, now)) {
-            return;
-        }
-        if (now - lastInterventionLaunchTime < TRANSIENT_INTERVENTION_GUARD_MS) {
-            return;
-        }
+    private void checkDeferredPassExpiry(String pkg, long nowWall) {
+        if (!deferredPassExpiryPackages.contains(pkg)) return;
+        if (isMessagingOrTypingActive(pkg, nowWall)) return;
+        if (nowWall - lastInterventionLaunchTime < TRANSIENT_INTERVENTION_GUARD_MS) return;
+
         SharedPreferences protectedPrefs = getSharedPreferences(PREFS_PROTECTED_APPS, MODE_PRIVATE);
         if (!protectedPrefs.getBoolean(KEY_DETOX_ENABLED, true)) {
-            deferredPassExpiryPackages.remove(pkg);
-            return;
-        }
-        Set<String> protectedApps = protectedPrefs.getStringSet(KEY_PROTECTED_PACKAGES, new HashSet<String>());
-        if (protectedApps == null || !protectedApps.contains(pkg)) {
             deferredPassExpiryPackages.remove(pkg);
             return;
         }
         SharedPreferences bypassPrefs = getSharedPreferences(PREFS_BYPASS, MODE_PRIVATE);
         long bypassUntil = bypassPrefs.getLong("bypass_until_" + pkg, 0L);
         deferredPassExpiryPackages.remove(pkg);
-        if (bypassUntil > 0L && now >= bypassUntil) {
+        if (bypassUntil > 0L && nowWall >= bypassUntil) {
             triggerPassExpired(pkg, bypassPrefs);
-        }
-    }
-
-    private void handleViewScrolled(AccessibilityEvent event) {
-        CharSequence packageNameChar = event.getPackageName();
-        if (packageNameChar == null) return;
-
-        String pkg = packageNameChar.toString();
-        if (pkg.isEmpty() || !pkg.equals(currentForegroundPackage)) {
-            return;
-        }
-
-        SharedPreferences protectedPrefs = getSharedPreferences(PREFS_PROTECTED_APPS, MODE_PRIVATE);
-        boolean antiScrollEnabled = protectedPrefs.getBoolean("anti_scroll_enabled", true);
-        if (!antiScrollEnabled) {
-            return;
-        }
-
-        Set<String> protectedApps = protectedPrefs.getStringSet(KEY_PROTECTED_PACKAGES, new HashSet<String>());
-        if (protectedApps == null || !protectedApps.contains(pkg)) {
-            return;
-        }
-
-        long now = System.currentTimeMillis();
-        if (now - lastInterventionLaunchTime < TRANSIENT_INTERVENTION_GUARD_MS) {
-            return;
-        }
-
-        // Refresh context if stale (> 350ms) before deciding whether to count this scroll
-        Long lastEval = lastContextEvalTimeByPkg.get(pkg);
-        if (lastEval == null || (now - lastEval >= CONTENT_EVAL_THROTTLE_MS)) {
-            refreshPackageContext(pkg, now, true);
-            // Re-check foreground in case deferred pass-expiry just launched Void
-            if (!pkg.equals(currentForegroundPackage) || (now - lastInterventionLaunchTime < TRANSIENT_INTERVENTION_GUARD_MS)) {
-                return;
-            }
-        }
-
-        // Anti-scroll is OFF while texting / inside Messages or DMs
-        if (isMessagingContextActive(pkg, now)) {
-            return;
-        }
-
-        // Filter out non-feed scrolls (chat lists, tiny layout shifts, horizontal carousels)
-        if (!AppContextDetector.isFeedScrollCandidate(event)) {
-            return;
-        }
-
-        // Check anti-scroll snooze
-        Long snoozeUntilObj = antiScrollSnoozeUntil.get(pkg);
-        if (snoozeUntilObj != null) {
-            if (now < snoozeUntilObj) {
-                return;
-            }
-            // Snooze expired: clear it and start fresh count from 0 -> 1 (no immediate block)
-            antiScrollSnoozeUntil.remove(pkg);
-        }
-
-        Long lastRawObj = lastRawScrollTimeByPkg.get(pkg);
-        long lastRaw = (lastRawObj != null) ? lastRawObj : 0L;
-
-        Long lastCountedObj = lastCountedScrollTimeByPkg.get(pkg);
-        long lastCounted = (lastCountedObj != null) ? lastCountedObj : 0L;
-
-        // Idle session timeout: reset stale scroll count after 60s of inactivity
-        if (lastCounted > 0L && (now - lastCounted > SCROLL_IDLE_RESET_MS)) {
-            scrollCounts.put(pkg, 0);
-        }
-
-        // Always update raw scroll timestamp so continuous fling deceleration counts as 1 gesture
-        lastRawScrollTimeByPkg.put(pkg, now);
-
-        // Suppress continuous stream events from the same drag or fling deceleration
-        if (lastRaw > 0L && (now - lastRaw < SCROLL_STREAM_GAP_MS)) {
-            return;
-        }
-
-        // Minimum cooldown between two distinct counted scroll gestures
-        if (lastCounted > 0L && (now - lastCounted < SCROLL_GESTURE_COOLDOWN_MS)) {
-            return;
-        }
-
-        lastCountedScrollTimeByPkg.put(pkg, now);
-        Integer prevCountObj = scrollCounts.get(pkg);
-        int count = ((prevCountObj != null) ? prevCountObj : 0) + 1;
-        scrollCounts.put(pkg, count);
-
-        int maxScrollCount = Math.max(1, protectedPrefs.getInt("anti_scroll_max_count", 10));
-        if (count >= maxScrollCount) {
-            resetScrollTracking(pkg);
-            lastInterventionLaunchTime = now;
-            cancelPassExpiryTimer();
-            launchInterventionScreen("anti-scroll", pkg, false, true, count);
         }
     }
 
@@ -655,9 +741,7 @@ public class VoidAccessibilityService extends AccessibilityService {
         cancelPassExpiryTimer();
         long now = System.currentTimeMillis();
         long delayMs = bypassUntilMs - now;
-        if (delayMs <= 0L) {
-            return;
-        }
+        if (delayMs <= 0L) return;
 
         scheduledPassPkg = packageName;
         pendingPassExpiryRunnable = new Runnable() {
@@ -666,37 +750,22 @@ public class VoidAccessibilityService extends AccessibilityService {
                 try {
                     pendingPassExpiryRunnable = null;
                     scheduledPassPkg = null;
-
-                    if (!isScreenInteractive()) {
-                        return;
-                    }
-                    if (!packageName.equals(currentForegroundPackage)) {
-                        return;
-                    }
+                    if (!isScreenInteractive()) return;
 
                     SharedPreferences protectedPrefs = getSharedPreferences(PREFS_PROTECTED_APPS, MODE_PRIVATE);
-                    if (!protectedPrefs.getBoolean(KEY_DETOX_ENABLED, true)) {
-                        return;
-                    }
-                    Set<String> protectedApps = protectedPrefs.getStringSet(KEY_PROTECTED_PACKAGES, new HashSet<String>());
-                    if (protectedApps == null || !protectedApps.contains(packageName)) {
-                        return;
-                    }
+                    if (!protectedPrefs.getBoolean(KEY_DETOX_ENABLED, true)) return;
+                    if (!protectedPrefs.getBoolean("session_duration_enabled", true)) return;
 
                     SharedPreferences bypassPrefs = getSharedPreferences(PREFS_BYPASS, MODE_PRIVATE);
                     long currentBypassUntil = bypassPrefs.getLong("bypass_until_" + packageName, 0L);
                     long currentTime = System.currentTimeMillis();
-                    if (currentBypassUntil <= 0L) {
-                        return;
-                    }
+                    if (currentBypassUntil <= 0L) return;
                     if (currentTime < currentBypassUntil) {
-                        // Bypass was extended; reschedule for remaining time
                         schedulePassExpiryTimer(packageName, currentBypassUntil);
                         return;
                     }
 
-                    // Do NOT interrupt the user while texting in Messages/DMs; defer until they leave messaging
-                    if (isMessagingContextActive(packageName, currentTime)) {
+                    if (isMessagingOrTypingActive(currentForegroundPackage, currentTime)) {
                         deferredPassExpiryPackages.add(packageName);
                         return;
                     }
@@ -741,14 +810,10 @@ public class VoidAccessibilityService extends AccessibilityService {
                 .append("&targetAppName=").append(Uri.encode(appName))
                 .append("&ts=").append(now);
 
-        if (isPassExpired) {
-            uriBuilder.append("&isPassExpired=true");
-        }
+        if (isPassExpired) uriBuilder.append("&isPassExpired=true");
         if (isAntiScroll) {
             uriBuilder.append("&isAntiScroll=true");
-            if (scrollCount > 0) {
-                uriBuilder.append("&scrollCount=").append(scrollCount);
-            }
+            if (scrollCount > 0) uriBuilder.append("&scrollCount=").append(scrollCount);
         }
 
         Intent intent = new Intent(this, MainActivity.class);
@@ -760,9 +825,7 @@ public class VoidAccessibilityService extends AccessibilityService {
                 | Intent.FLAG_ACTIVITY_NO_ANIMATION);
         intent.putExtra("INTERCEPTED_PACKAGE_NAME", targetPackageName);
         intent.putExtra("INTERCEPTED_APP_NAME", appName);
-        if (isPassExpired) {
-            intent.putExtra("IS_PASS_EXPIRED", true);
-        }
+        if (isPassExpired) intent.putExtra("IS_PASS_EXPIRED", true);
         if (isAntiScroll) {
             intent.putExtra("IS_ANTI_SCROLL", true);
             intent.putExtra("SCROLL_COUNT", scrollCount);
@@ -801,7 +864,7 @@ public class VoidAccessibilityService extends AccessibilityService {
                         .putInt("total_prevented_sessions", totalBlocked + 1)
                         .putString(packageName + KEY_TIMESTAMPS_SUFFIX, joinTimestamps(kept))
                         .apply();
-            } catch (Exception e) {
+            } catch (Exception ignored) {
             }
         }
     }
@@ -814,9 +877,7 @@ public class VoidAccessibilityService extends AccessibilityService {
             if (part == null || part.isEmpty()) continue;
             try {
                 long ts = Long.parseLong(part.trim());
-                if (ts >= minTimestampInclusive) {
-                    result.add(ts);
-                }
+                if (ts >= minTimestampInclusive) result.add(ts);
             } catch (NumberFormatException ignored) {
             }
         }
@@ -893,9 +954,7 @@ public class VoidAccessibilityService extends AccessibilityService {
                         changed = true;
                     }
                 }
-                if (changed) {
-                    editor.apply();
-                }
+                if (changed) editor.apply();
                 return true;
             } catch (Exception e) {
                 return false;

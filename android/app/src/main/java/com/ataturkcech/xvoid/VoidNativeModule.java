@@ -130,6 +130,21 @@ public class VoidNativeModule extends ReactContextBaseJavaModule {
                 if (config.hasKey("enabled")) editor.putBoolean("anti_scroll_enabled", config.getBoolean("enabled"));
                 if (config.hasKey("maxScrollCount")) editor.putInt("anti_scroll_max_count", config.getInt("maxScrollCount"));
                 if (config.hasKey("defaultIntention")) editor.putString("anti_scroll_default_intention", config.getString("defaultIntention"));
+                if (config.hasKey("sessionDurationEnabled")) editor.putBoolean("session_duration_enabled", config.getBoolean("sessionDurationEnabled"));
+                if (config.hasKey("dailyPassLimitEnabled")) editor.putBoolean("daily_pass_limit_enabled", config.getBoolean("dailyPassLimitEnabled"));
+                if (config.hasKey("dmPassesPerHour")) editor.putInt("dm_passes_per_hour", config.getInt("dmPassesPerHour"));
+                if (config.hasKey("perAppMaxScrolls")) {
+                    ReadableMap perApp = config.getMap("perAppMaxScrolls");
+                    if (perApp != null) {
+                        com.facebook.react.bridge.ReadableMapKeySetIterator it = perApp.keySetIterator();
+                        while (it.hasNextKey()) {
+                            String pkg = it.nextKey();
+                            if (pkg != null && !pkg.isEmpty()) {
+                                editor.putInt("anti_scroll_per_app_" + pkg, perApp.getInt(pkg));
+                            }
+                        }
+                    }
+                }
             }
             editor.apply();
         } catch (Exception e) {}
@@ -594,6 +609,97 @@ public class VoidNativeModule extends ReactContextBaseJavaModule {
             promise.resolve(base64);
         } catch (Exception e) {
             promise.resolve(null);
+        }
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* Diagnostics, Rules & OEM Battery Guidance                              */
+    /* ---------------------------------------------------------------------- */
+
+    @ReactMethod
+    public void setDiagnosticsEnabled(boolean enabled) {
+        try {
+            SharedPreferences prefs = reactContext.getSharedPreferences(PREFS_PROTECTED_APPS, Context.MODE_PRIVATE);
+            prefs.edit().putBoolean("diagnostics_enabled", enabled).apply();
+            VoidAccessibilityService.setDiagnosticsEnabled(enabled);
+        } catch (Exception ignored) {}
+    }
+
+    @ReactMethod
+    public void getDiagnosticsJson(Promise promise) {
+        try {
+            promise.resolve(VoidAccessibilityService.getDiagnosticsJson());
+        } catch (Exception e) {
+            promise.resolve("[]");
+        }
+    }
+
+    @ReactMethod
+    public void updateSurfaceRulesJson(String json, Promise promise) {
+        try {
+            promise.resolve(VoidAccessibilityService.updateSurfaceRulesJson(json));
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
+    }
+
+    @ReactMethod
+    public void isIgnoringBatteryOptimizations(Promise promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.os.PowerManager pm = (android.os.PowerManager) reactContext.getSystemService(Context.POWER_SERVICE);
+                promise.resolve(pm != null && pm.isIgnoringBatteryOptimizations(reactContext.getPackageName()));
+            } else {
+                promise.resolve(true);
+            }
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
+    }
+
+    @ReactMethod
+    public void openBatteryOptimizationSettings(Promise promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (intent.resolveActivity(reactContext.getPackageManager()) != null) {
+                    reactContext.startActivity(intent);
+                    promise.resolve(true);
+                    return;
+                }
+            }
+            openAppDetailsSettings();
+            promise.resolve(true);
+        } catch (Exception e) {
+            openAppDetailsSettings();
+            promise.resolve(false);
+        }
+    }
+
+    @ReactMethod
+    public void openOemAutostartSettings(Promise promise) {
+        try {
+            Intent[] candidates = new Intent[]{
+                new Intent().setComponent(new android.content.ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
+                new Intent().setComponent(new android.content.ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity")),
+                new Intent().setComponent(new android.content.ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")),
+                new Intent().setComponent(new android.content.ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")),
+                new Intent().setComponent(new android.content.ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"))
+            };
+            PackageManager pm = reactContext.getPackageManager();
+            for (Intent candidate : candidates) {
+                candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (candidate.resolveActivity(pm) != null) {
+                    reactContext.startActivity(candidate);
+                    promise.resolve(true);
+                    return;
+                }
+            }
+            openBatteryOptimizationSettings(promise);
+        } catch (Exception e) {
+            openAppDetailsSettings();
+            promise.resolve(false);
         }
     }
 }
