@@ -10,6 +10,7 @@ import { useVoidStore } from '../src/store/useVoidStore';
 import { Design } from '../src/theme/design';
 import { handleIncomingUrl, resolveInitialDetoxRoute, type DetoxRouteParams } from '../src/services/appShield';
 import { AppBackground } from '../src/components/ui/AppBackground';
+import { PermissionWatchdogGate } from '../src/components/ui/PermissionWatchdogGate';
 
 const BOOT_TIMEOUT_MS = 2500;
 const INTERVENTION_BOOT_TIMEOUT_MS = 300;
@@ -227,6 +228,7 @@ export default function RootLayout() {
           }}
         />
       </Stack>
+      <PermissionWatchdogGate suppressed={!!initialDetoxParams} />
     </SafeAreaProvider>
   );
 }
