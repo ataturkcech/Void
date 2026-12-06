@@ -65,11 +65,11 @@ export default function AntiScrollModal() {
   const targetAppName =
     typeof params.targetAppName === 'string' ? params.targetAppName : 'app';
 
-  const defaultMaxScroll = useVoidStore((s) => s.settings.antiScrollMaxCount) || 10;
+  const perAppMaxScroll = useVoidStore((s) => s.getAppAntiScroll(targetPackageName));
   const parsedScrollParam =
     typeof params.scrollCount === 'string' ? parseInt(params.scrollCount, 10) : NaN;
-  const displayScrollCount =
-    !isNaN(parsedScrollParam) && parsedScrollParam > 0 ? parsedScrollParam : defaultMaxScroll;
+  const actualScrollCount =
+    !isNaN(parsedScrollParam) && parsedScrollParam > 0 ? parsedScrollParam : perAppMaxScroll;
 
   const userIntention =
     useVoidStore((s) => s.lastAppIntentions?.[targetPackageName]) ||
@@ -215,8 +215,6 @@ export default function AntiScrollModal() {
       }
     }
   }, [isSubmitting, hapticEnabled, targetPackageName, selectedMinutes]);
-
-  const actualScrollCount = Math.max(displayScrollCount, defaultMaxScroll);
 
   if (isInvalidApp || !targetPackageName) {
     return null;
