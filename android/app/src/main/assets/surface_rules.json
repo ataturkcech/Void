@@ -1,0 +1,178 @@
+{
+  "version": 1,
+  "minFeedSignals": 2,
+  "hysteresisEnterMs": 1000,
+  "hysteresisExitMs": 2000,
+  "contentDebounceMs": 300,
+  "apps": {
+    "instagram": {
+      "packages": ["com.instagram.android", "com.instagram.lite"],
+      "notFeed": {
+        "resourceIds": [
+          "row_thread_composer",
+          "direct_inbox",
+          "direct_thread",
+          "direct_recycler",
+          "row_inbox_container",
+          "message_composer",
+          "comment_composer",
+          "layout_comment_thread",
+          "comment_list",
+          "search_edit_text",
+          "action_bar_search_edit_text",
+          "profile_header",
+          "story_tray",
+          "reel_tray_recycler_view",
+          "main_feed_recycler_view"
+        ],
+        "selectedTabLabels": ["home", "search", "explore", "profile", "create", "post", "messages", "direct"],
+        "activityClasses": [
+          "directinbox",
+          "directthread",
+          "directactivity",
+          "dmactivity",
+          "commentactivity",
+          "profileactivity"
+        ],
+        "textHints": ["message...", "send a message", "add a comment", "write a comment", "reply..."]
+      },
+      "feed": {
+        "resourceIds": [
+          "clips_viewer",
+          "clips_video_container",
+          "clips_viewer_view_pager",
+          "reels_viewer",
+          "reel_viewer_root",
+          "clips_ufi",
+          "clips_author_info",
+          "clips_audio_attribution"
+        ],
+        "selectedTabLabels": ["reels", "reel"],
+        "chromeLabels": ["remix", "audio", "original audio", "reels", "like", "comment", "share"],
+        "activityClasses": ["clipsvieweractivity", "reelsactivity"],
+        "requireVerticalPager": true,
+        "pagerClassHints": ["viewpager", "recyclerview"]
+      }
+    },
+    "youtube": {
+      "packages": ["com.google.android.youtube", "com.google.android.apps.youtube.mango"],
+      "notFeed": {
+        "resourceIds": [
+          "reel_shelf",
+          "shorts_shelf",
+          "shorts_shelf_recycler",
+          "watch_player",
+          "related_chip_cloud",
+          "engagement_panel",
+          "comment_composer",
+          "comments_entry_point",
+          "search_box",
+          "results"
+        ],
+        "selectedTabLabels": ["home", "subscriptions", "you", "library", "explore"],
+        "activityClasses": ["watchactivity", "searchactivity"],
+        "textHints": ["add a comment", "subscribe to"]
+      },
+      "feed": {
+        "resourceIds": [
+          "reel_watch_player",
+          "reel_player_page_container",
+          "reel_recycler",
+          "shorts_player",
+          "reel_viewer_overlay",
+          "reel_pivot_button"
+        ],
+        "selectedTabLabels": ["shorts"],
+        "chromeLabels": ["shorts", "remix", "dislike", "comments", "share"],
+        "activityClasses": ["reelwatchactivity", "shortsactivity"],
+        "requireVerticalPager": true,
+        "pagerClassHints": ["viewpager", "recyclerview"]
+      }
+    },
+    "tiktok": {
+      "packages": ["com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go", "com.ss.android.ugc.trill.go", "com.ss.android.ugc.aweme"],
+      "notFeed": {
+        "resourceIds": [
+          "chat_input",
+          "message_input",
+          "dm_inbox",
+          "comment_list",
+          "comment_input",
+          "search_et",
+          "profile_header"
+        ],
+        "selectedTabLabels": ["following", "inbox", "profile", "shop", "discover", "search"],
+        "activityClasses": ["chatactivity", "messageactivity", "profileactivity", "searchactivity"],
+        "textHints": ["send a message", "add comment..."]
+      },
+      "feed": {
+        "resourceIds": [
+          "vertical_view_pager",
+          "feed_view_pager",
+          "video_pager",
+          "for_you_feed",
+          "feed_root",
+          "digg_icon",
+          "comment_icon",
+          "share_icon"
+        ],
+        "selectedTabLabels": ["for you", "friends"],
+        "chromeLabels": ["for you", "friends", "like", "comment", "share", "original sound"],
+        "activityClasses": ["mainactivity", "detailactivity", "feedactivity"],
+        "requireVerticalPager": true,
+        "pagerClassHints": ["viewpager", "recyclerview"]
+      }
+    },
+    "facebook": {
+      "packages": ["com.facebook.katana", "com.facebook.lite"],
+      "notFeed": {
+        "resourceIds": ["messenger_composer", "comment_composer", "news_feed_recycler"],
+        "selectedTabLabels": ["home", "friends", "marketplace", "notifications", "menu"],
+        "activityClasses": ["chatactivity", "threadactivity"],
+        "textHints": ["write a comment", "type a message"]
+      },
+      "feed": {
+        "resourceIds": ["reels_viewer", "fb_shorts_viewer", "clips_viewer", "video_pager"],
+        "selectedTabLabels": ["reels", "video"],
+        "chromeLabels": ["reels", "like", "comment", "share"],
+        "activityClasses": ["fbshortsvieweractivity", "reelsactivity"],
+        "requireVerticalPager": true,
+        "pagerClassHints": ["viewpager", "recyclerview"]
+      }
+    },
+    "snapchat": {
+      "packages": ["com.snapchat.android"],
+      "notFeed": {
+        "resourceIds": ["chat_input_text_field", "feed_list"],
+        "selectedTabLabels": ["chat", "map", "camera", "stories"],
+        "activityClasses": ["chatactivity"],
+        "textHints": ["send a chat"]
+      },
+      "feed": {
+        "resourceIds": ["spotlight_pager", "spotlight_player", "opera_page_view"],
+        "selectedTabLabels": ["spotlight"],
+        "chromeLabels": ["spotlight", "remix", "share"],
+        "activityClasses": ["spotlightactivity", "operaactivity"],
+        "requireVerticalPager": true,
+        "pagerClassHints": ["viewpager", "recyclerview"]
+      }
+    },
+    "reddit": {
+      "packages": ["com.reddit.frontpage"],
+      "notFeed": {
+        "resourceIds": ["chat_composer", "comment_composer", "feed_listing"],
+        "selectedTabLabels": ["home", "communities", "chat", "inbox"],
+        "activityClasses": ["chatactivity", "commentsactivity"],
+        "textHints": ["add a comment"]
+      },
+      "feed": {
+        "resourceIds": ["watch_feed_pager", "video_player_pager", "theater_pager"],
+        "selectedTabLabels": ["watch"],
+        "chromeLabels": ["watch", "upvote", "share"],
+        "activityClasses": ["watchactivity"],
+        "requireVerticalPager": true,
+        "pagerClassHints": ["viewpager", "recyclerview"]
+      }
+    }
+  }
+}
