@@ -1,4 +1,4 @@
-package com.ataturkcech.xvoid;
+package com.voiddetox.app;
 
 import android.app.Activity;
 import android.app.AppOpsManager;
@@ -27,6 +27,7 @@ import com.facebook.react.bridge.ReactMethod;
 import com.facebook.react.bridge.ReadableArray;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.WritableArray;
+import com.facebook.react.bridge.WritableMap;
 
 import java.io.ByteArrayOutputStream;
 import java.util.HashSet;
@@ -52,6 +53,56 @@ public class VoidNativeModule extends ReactContextBaseJavaModule {
     @Override
     public String getName() {
         return "VoidNativeModule";
+    }
+
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    public WritableMap getCurrentInterventionLaunchParams() {
+        try {
+            Activity currentActivity = getCurrentActivity();
+            if (currentActivity == null) {
+                return null;
+            }
+            Intent intent = currentActivity.getIntent();
+            if (intent == null) {
+                return null;
+            }
+            String pkg = intent.getStringExtra("INTERCEPTED_PACKAGE_NAME");
+            if (pkg == null || pkg.isEmpty()) {
+                return null;
+            }
+            String appName = intent.getStringExtra("INTERCEPTED_APP_NAME");
+            boolean isPassExpired = intent.getBooleanExtra("IS_PASS_EXPIRED", false);
+            boolean isAntiScroll = intent.getBooleanExtra("IS_ANTI_SCROLL", false);
+            int scrollCount = intent.getIntExtra("SCROLL_COUNT", 0);
+
+            WritableMap map = Arguments.createMap();
+            map.putString("route", isPassExpired ? "pass-expired" : (isAntiScroll ? "anti-scroll" : "detox"));
+            map.putString("targetPackageName", pkg);
+            map.putString("targetAppName", appName != null ? appName : "App");
+            map.putBoolean("isPassExpired", isPassExpired);
+            map.putBoolean("isAntiScroll", isAntiScroll);
+            if (scrollCount > 0) {
+                map.putInt("scrollCount", scrollCount);
+            }
+            return map;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @ReactMethod
+    public void clearCurrentInterventionIntent() {
+        try {
+            Activity currentActivity = getCurrentActivity();
+            if (currentActivity != null && currentActivity.getIntent() != null) {
+                Intent intent = currentActivity.getIntent();
+                intent.removeExtra("INTERCEPTED_PACKAGE_NAME");
+                intent.removeExtra("INTERCEPTED_APP_NAME");
+                intent.removeExtra("IS_PASS_EXPIRED");
+                intent.removeExtra("IS_ANTI_SCROLL");
+                intent.removeExtra("SCROLL_COUNT");
+            }
+        } catch (Exception ignored) {}
     }
 
     /* ---------------------------------------------------------------------- */
@@ -130,6 +181,21 @@ public class VoidNativeModule extends ReactContextBaseJavaModule {
                 if (config.hasKey("enabled")) editor.putBoolean("anti_scroll_enabled", config.getBoolean("enabled"));
                 if (config.hasKey("maxScrollCount")) editor.putInt("anti_scroll_max_count", config.getInt("maxScrollCount"));
                 if (config.hasKey("defaultIntention")) editor.putString("anti_scroll_default_intention", config.getString("defaultIntention"));
+                if (config.hasKey("sessionDurationEnabled")) editor.putBoolean("session_duration_enabled", config.getBoolean("sessionDurationEnabled"));
+                if (config.hasKey("dailyPassLimitEnabled")) editor.putBoolean("daily_pass_limit_enabled", config.getBoolean("dailyPassLimitEnabled"));
+                if (config.hasKey("dmPassesPerHour")) editor.putInt("dm_passes_per_hour", config.getInt("dmPassesPerHour"));
+                if (config.hasKey("perAppMaxScrolls")) {
+                    ReadableMap perApp = config.getMap("perAppMaxScrolls");
+                    if (perApp != null) {
+                        com.facebook.react.bridge.ReadableMapKeySetIterator it = perApp.keySetIterator();
+                        while (it.hasNextKey()) {
+                            String pkg = it.nextKey();
+                            if (pkg != null && !pkg.isEmpty()) {
+                                editor.putInt("anti_scroll_per_app_" + pkg, perApp.getInt(pkg));
+                            }
+                        }
+                    }
+                }
             }
             editor.apply();
         } catch (Exception e) {}
@@ -139,42 +205,117 @@ public class VoidNativeModule extends ReactContextBaseJavaModule {
     /* Bypass & Exit Actions                                                  */
     /* ---------------------------------------------------------------------- */
 
+    private static String getBypassKeyForPackage(String packageName) {
+        return "bypass_until_" + packageName;
+    }
+
+    private void finishAndRemoveCurrentActivity() {
+        final Activity currentActivity = getCurrentActivity();
+        if (currentActivity != null) {
+            currentActivity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            currentActivity.finishAndRemoveTask();
+                        } else {
+                            currentActivity.finish();
+                        }
+                        currentActivity.overridePendingTransition(0, 0);
+                    } catch (Exception ignored) {}
+                }
+            });
+        }
+    }
+
     @ReactMethod
     public void handleBypassAction(String targetPackageName, double durationMillis) {
         try {
+            if (targetPackageName == null || targetPackageName.trim().isEmpty()) {
+                return;
+            }
+            String pkg = targetPackageName.trim();
             SharedPreferences prefs = reactContext.getSharedPreferences(PREFS_BYPASS, Context.MODE_PRIVATE);
             long duration = (durationMillis > 0) ? (long) durationMillis : (5 * 60 * 1000L);
             long bypassExpiry = System.currentTimeMillis() + duration;
             prefs.edit()
-                .putLong(KEY_BYPASS_UNTIL, bypassExpiry)
-                .putString("bypass_package", targetPackageName)
-                .apply();
+                .putLong(getBypassKeyForPackage(pkg), bypassExpiry)
+                .remove("bypass_non_blocking_" + pkg)
+                .remove("bypass_extend_ms_" + pkg)
+                .remove(KEY_BYPASS_UNTIL)
+                .commit();
 
-            Intent launchIntent = reactContext.getPackageManager().getLaunchIntentForPackage(targetPackageName);
-            if (launchIntent != null) {
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                reactContext.startActivity(launchIntent);
+            VoidAccessibilityService.onPassGranted(pkg, bypassExpiry);
+            finishAndRemoveCurrentActivity();
+        } catch (Exception e) {}
+    }
+
+    @ReactMethod
+    public void handleBypassActionWithAntiScrollSnooze(String targetPackageName, double durationMillis) {
+        try {
+            if (targetPackageName == null || targetPackageName.trim().isEmpty()) {
+                return;
             }
+            String pkg = targetPackageName.trim();
+            SharedPreferences prefs = reactContext.getSharedPreferences(PREFS_BYPASS, Context.MODE_PRIVATE);
+            long duration = (durationMillis > 0) ? (long) durationMillis : (5 * 60 * 1000L);
+            long bypassExpiry = System.currentTimeMillis() + duration;
+            prefs.edit()
+                .putLong(getBypassKeyForPackage(pkg), bypassExpiry)
+                .remove("bypass_non_blocking_" + pkg)
+                .remove("bypass_extend_ms_" + pkg)
+                .remove(KEY_BYPASS_UNTIL)
+                .commit();
+
+            VoidAccessibilityService.onPassGranted(pkg, bypassExpiry, true);
+            finishAndRemoveCurrentActivity();
         } catch (Exception e) {}
     }
 
     @ReactMethod
     public void handleBypassActionWithReason(String targetPackageName, double durationMillis, String reason) {
         try {
+            if (targetPackageName == null || targetPackageName.trim().isEmpty()) {
+                return;
+            }
+            String pkg = targetPackageName.trim();
             SharedPreferences prefs = reactContext.getSharedPreferences(PREFS_BYPASS, Context.MODE_PRIVATE);
             long duration = (durationMillis > 0) ? (long) durationMillis : (5 * 60 * 1000L);
             long bypassExpiry = System.currentTimeMillis() + duration;
             prefs.edit()
-                .putLong(KEY_BYPASS_UNTIL, bypassExpiry)
-                .putString("bypass_package", targetPackageName)
-                .putString("bypass_reason", reason != null ? reason : "")
-                .apply();
+                .putLong(getBypassKeyForPackage(pkg), bypassExpiry)
+                .putString("bypass_reason_" + pkg, reason != null ? reason : "")
+                .remove("bypass_non_blocking_" + pkg)
+                .remove("bypass_extend_ms_" + pkg)
+                .remove(KEY_BYPASS_UNTIL)
+                .commit();
 
-            Intent launchIntent = reactContext.getPackageManager().getLaunchIntentForPackage(targetPackageName);
-            if (launchIntent != null) {
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                reactContext.startActivity(launchIntent);
+            VoidAccessibilityService.onPassGranted(pkg, bypassExpiry);
+            finishAndRemoveCurrentActivity();
+        } catch (Exception e) {}
+    }
+
+    @ReactMethod
+    public void handleNonBlockingBypassAction(String targetPackageName, double durationMillis, String reason, double extendMillis) {
+        try {
+            if (targetPackageName == null || targetPackageName.trim().isEmpty()) {
+                return;
             }
+            String pkg = targetPackageName.trim();
+            SharedPreferences prefs = reactContext.getSharedPreferences(PREFS_BYPASS, Context.MODE_PRIVATE);
+            long duration = (durationMillis > 0) ? (long) durationMillis : (5 * 60 * 1000L);
+            long extendMs = (extendMillis > 0) ? (long) extendMillis : (5 * 60 * 1000L);
+            long bypassExpiry = System.currentTimeMillis() + duration;
+            prefs.edit()
+                .putLong(getBypassKeyForPackage(pkg), bypassExpiry)
+                .putString("bypass_reason_" + pkg, reason != null ? reason : "")
+                .putBoolean("bypass_non_blocking_" + pkg, true)
+                .putLong("bypass_extend_ms_" + pkg, extendMs)
+                .remove(KEY_BYPASS_UNTIL)
+                .commit();
+
+            VoidAccessibilityService.onPassGranted(pkg, bypassExpiry, true);
+            finishAndRemoveCurrentActivity();
         } catch (Exception e) {}
     }
 
@@ -186,15 +327,25 @@ public class VoidNativeModule extends ReactContextBaseJavaModule {
             homeIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             reactContext.startActivity(homeIntent);
 
-            Activity currentActivity = getCurrentActivity();
-            if (currentActivity != null) {
-                currentActivity.finish();
-            }
+            finishAndRemoveCurrentActivity();
         } catch (Exception e) {}
     }
 
     @ReactMethod
     public void handleExitToHomeWithPackage(String packageName) {
+        try {
+            if (packageName != null && !packageName.trim().isEmpty()) {
+                String pkg = packageName.trim();
+                SharedPreferences prefs = reactContext.getSharedPreferences(PREFS_BYPASS, Context.MODE_PRIVATE);
+                prefs.edit()
+                    .remove(getBypassKeyForPackage(pkg))
+                    .remove("bypass_non_blocking_" + pkg)
+                    .remove("bypass_extend_ms_" + pkg)
+                    .remove(KEY_BYPASS_UNTIL)
+                    .commit();
+                VoidAccessibilityService.onPassCleared(pkg);
+            }
+        } catch (Exception e) {}
         handleExitToHome();
     }
 
@@ -373,22 +524,46 @@ public class VoidNativeModule extends ReactContextBaseJavaModule {
 
     @ReactMethod
     public void getTodayAttemptCount(String packageName, Promise promise) {
-        getAppOpenCount(packageName, promise);
+        try {
+            long startOfToday = VoidAccessibilityService.getStartOfTodayMillis();
+            int count = VoidAccessibilityService.getAttemptCountSince(reactContext, packageName, startOfToday);
+            promise.resolve(count);
+        } catch (Exception e) {
+            promise.resolve(0);
+        }
     }
 
     @ReactMethod
     public void getTotalTodayAttemptCount(Promise promise) {
-        getTotalBlocked(promise);
+        try {
+            long startOfToday = VoidAccessibilityService.getStartOfTodayMillis();
+            int total = VoidAccessibilityService.getTotalAttemptCountSince(reactContext, startOfToday);
+            promise.resolve(total);
+        } catch (Exception e) {
+            promise.resolve(0);
+        }
     }
 
     @ReactMethod
     public void getAttemptCountSince(String packageName, double sinceMs, Promise promise) {
-        getAppOpenCount(packageName, promise);
+        try {
+            long since = Double.isNaN(sinceMs) || sinceMs < 0 ? 0L : (long) sinceMs;
+            int count = VoidAccessibilityService.getAttemptCountSince(reactContext, packageName, since);
+            promise.resolve(count);
+        } catch (Exception e) {
+            promise.resolve(0);
+        }
     }
 
     @ReactMethod
     public void getTotalAttemptCountSince(double sinceMs, Promise promise) {
-        getTotalBlocked(promise);
+        try {
+            long since = Double.isNaN(sinceMs) || sinceMs < 0 ? 0L : (long) sinceMs;
+            int total = VoidAccessibilityService.getTotalAttemptCountSince(reactContext, since);
+            promise.resolve(total);
+        } catch (Exception e) {
+            promise.resolve(0);
+        }
     }
 
     @ReactMethod
@@ -403,26 +578,73 @@ public class VoidNativeModule extends ReactContextBaseJavaModule {
 
     @ReactMethod
     public void purgeAttemptLogsOlderThan(double beforeMs, Promise promise) {
-        promise.resolve(true);
+        try {
+            long before = Double.isNaN(beforeMs) || beforeMs < 0 ? 0L : (long) beforeMs;
+            boolean ok = VoidAccessibilityService.purgeAttemptLogsOlderThan(reactContext, before);
+            promise.resolve(ok);
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
     }
 
     @ReactMethod
     public void clearPassExpiredFlag(String packageName) {
-        // No-op native flag
+        try {
+            if (packageName != null && !packageName.trim().isEmpty()) {
+                VoidAccessibilityService.onClearPassExpired(packageName.trim());
+            }
+        } catch (Exception e) {}
     }
 
     /* ---------------------------------------------------------------------- */
-    /* Anti-Scroll Stub Functions                                             */
+    /* Anti-Scroll Functions                                                  */
     /* ---------------------------------------------------------------------- */
 
     @ReactMethod
-    public void enableAntiScroll(String packageName) {}
+    public void enableAntiScroll(String packageName) {
+        try {
+            if (packageName != null && !packageName.trim().isEmpty()) {
+                VoidAccessibilityService.onEnableAntiScroll(packageName.trim());
+            }
+        } catch (Exception e) {}
+    }
 
     @ReactMethod
-    public void resetScrollCount(String packageName) {}
+    public void resetScrollCount(String packageName) {
+        try {
+            if (packageName != null && !packageName.trim().isEmpty()) {
+                VoidAccessibilityService.onResetScrollCount(packageName.trim());
+            }
+        } catch (Exception e) {}
+    }
 
     @ReactMethod
-    public void setAntiScrollTimer(String packageName, double durationMillis) {}
+    public void setAntiScrollTimer(String packageName, double durationMillis) {
+        try {
+            if (packageName == null || packageName.trim().isEmpty()) {
+                return;
+            }
+            String pkg = packageName.trim();
+            long now = System.currentTimeMillis();
+            long duration = (durationMillis > 0) ? (long) durationMillis : (5 * 60 * 1000L);
+            long snoozeUntil = now + duration;
+
+            SharedPreferences prefs = reactContext.getSharedPreferences(PREFS_BYPASS, Context.MODE_PRIVATE);
+            prefs.edit()
+                .putLong(getBypassKeyForPackage(pkg), snoozeUntil)
+                .remove(KEY_BYPASS_UNTIL)
+                .commit();
+
+            VoidAccessibilityService.onSetAntiScrollTimer(pkg, snoozeUntil, snoozeUntil);
+
+            Intent launchIntent = reactContext.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launchIntent != null) {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                reactContext.startActivity(launchIntent);
+            }
+            finishAndRemoveCurrentActivity();
+        } catch (Exception e) {}
+    }
 
     /* ---------------------------------------------------------------------- */
     /* Launchable Apps & Icons                                                */
@@ -476,6 +698,104 @@ public class VoidNativeModule extends ReactContextBaseJavaModule {
             promise.resolve(base64);
         } catch (Exception e) {
             promise.resolve(null);
+        }
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* Diagnostics, Rules & OEM Battery Guidance                              */
+    /* ---------------------------------------------------------------------- */
+
+    @ReactMethod
+    public void setDiagnosticsEnabled(boolean enabled) {
+        try {
+            SharedPreferences prefs = reactContext.getSharedPreferences(PREFS_PROTECTED_APPS, Context.MODE_PRIVATE);
+            prefs.edit().putBoolean("diagnostics_enabled", enabled).apply();
+            VoidAccessibilityService.setDiagnosticsEnabled(enabled);
+        } catch (Exception ignored) {}
+    }
+
+    @ReactMethod
+    public void getDiagnosticsJson(Promise promise) {
+        try {
+            promise.resolve(VoidAccessibilityService.getDiagnosticsJson());
+        } catch (Exception e) {
+            promise.resolve("[]");
+        }
+    }
+
+    @ReactMethod
+    public void updateSurfaceRulesJson(String json, Promise promise) {
+        try {
+            promise.resolve(VoidAccessibilityService.updateSurfaceRulesJson(json));
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
+    }
+
+    @ReactMethod
+    public void getDeviceOemInfo(Promise promise) {
+        try {
+            WritableMap info = Arguments.createMap();
+            info.putString("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
+            info.putString("brand", Build.BRAND != null ? Build.BRAND : "");
+            info.putBoolean("isXiaomi", OemCompatibilityHelper.isXiaomi());
+            info.putBoolean("isSamsung", OemCompatibilityHelper.isSamsung());
+            info.putBoolean("isOppoFamily", OemCompatibilityHelper.isOppoFamily());
+            info.putBoolean("isVivo", OemCompatibilityHelper.isVivo());
+            info.putBoolean("isHuawei", OemCompatibilityHelper.isHuawei());
+            info.putBoolean("hasBackgroundPopupPermission", OemCompatibilityHelper.hasBackgroundPopupPermission(reactContext));
+            info.putBoolean("isIgnoringBatteryOptimizations", OemCompatibilityHelper.isIgnoringBatteryOptimizations(reactContext));
+            promise.resolve(info);
+        } catch (Exception e) {
+            promise.resolve(null);
+        }
+    }
+
+    @ReactMethod
+    public void hasBackgroundPopupPermission(Promise promise) {
+        try {
+            promise.resolve(OemCompatibilityHelper.hasBackgroundPopupPermission(reactContext));
+        } catch (Exception e) {
+            promise.resolve(true);
+        }
+    }
+
+    @ReactMethod
+    public void openBackgroundPopupSettings(Promise promise) {
+        try {
+            promise.resolve(OemCompatibilityHelper.openBackgroundPopupSettings(reactContext));
+        } catch (Exception e) {
+            openAppDetailsSettings();
+            promise.resolve(false);
+        }
+    }
+
+    @ReactMethod
+    public void isIgnoringBatteryOptimizations(Promise promise) {
+        try {
+            promise.resolve(OemCompatibilityHelper.isIgnoringBatteryOptimizations(reactContext));
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
+    }
+
+    @ReactMethod
+    public void openBatteryOptimizationSettings(Promise promise) {
+        try {
+            promise.resolve(OemCompatibilityHelper.openBatteryOptimizationSettings(reactContext));
+        } catch (Exception e) {
+            openAppDetailsSettings();
+            promise.resolve(false);
+        }
+    }
+
+    @ReactMethod
+    public void openOemAutostartSettings(Promise promise) {
+        try {
+            promise.resolve(OemCompatibilityHelper.openOemAutostartSettings(reactContext));
+        } catch (Exception e) {
+            openAppDetailsSettings();
+            promise.resolve(false);
         }
     }
 }

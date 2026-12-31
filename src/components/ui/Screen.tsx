@@ -19,9 +19,9 @@ import Animated, {
 } from 'react-native-reanimated';
 const ANDROID_CUTOUT_FALLBACK = 28;
 
-const SCREEN_TRANSITION_EASE: [number, number, number, number] = [0.25, 0.1, 0.25, 1];
-const SCREEN_TRANSITION_DURATION = 280;
-const SCREEN_TRANSITION_Y = 6;
+const SCREEN_TRANSITION_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+const SCREEN_TRANSITION_DURATION = 400;
+const SCREEN_TRANSITION_Y = 4;
 
 const bezier = (curve: readonly [number, number, number, number]) =>
   Easing.bezier(curve[0], curve[1], curve[2], curve[3]);

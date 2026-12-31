@@ -1,32 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  Modal,
   Pressable,
   FlatList,
   TextInput,
-  Platform,
 } from 'react-native';
-import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withTiming,
-  Easing,
-  runOnJS,
-  cancelAnimation,
-} from 'react-native-reanimated';
 import { Design } from '../../theme/design';
 import { VoidIcon } from './VoidIcon';
 import { AppPickerRow } from './AppPickerRow';
+import { VoidBottomSheet } from './VoidBottomSheet';
 import { getInstalledApps } from '../../services/installedApps';
 import type { InstalledApp } from '../../types/void';
 
 import { openUsageStatsSettingsDirect } from '../../services/permissions';
-
-const INITIAL_OFFSET = 600;
-const EASY_EASE = Easing.bezier(0.25, 0.1, 0.25, 1.0);
 
 type FocusScheduleAppPickerModalProps = {
   visible: boolean;
@@ -46,42 +34,6 @@ export function FocusScheduleAppPickerModal({
   const [apps, setApps] = useState<InstalledApp[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-
-  const backdropOpacity = useSharedValue(0);
-  const sheetTranslateY = useSharedValue(INITIAL_OFFSET);
-  const isClosingRef = useRef(false);
-  const prevVisibleRef = useRef(false);
-
-  useEffect(() => {
-    if (visible && !prevVisibleRef.current) {
-      isClosingRef.current = false;
-      backdropOpacity.value = 0;
-      sheetTranslateY.value = INITIAL_OFFSET;
-      backdropOpacity.value = withTiming(1, { duration: 320, easing: EASY_EASE });
-      sheetTranslateY.value = withTiming(0, { duration: 340, easing: EASY_EASE });
-    }
-    prevVisibleRef.current = visible;
-  }, [visible, backdropOpacity, sheetTranslateY]);
-
-  const handleDismiss = useCallback(() => {
-    if (isClosingRef.current) return;
-    isClosingRef.current = true;
-    cancelAnimation(backdropOpacity);
-    cancelAnimation(sheetTranslateY);
-    backdropOpacity.value = withTiming(0, { duration: 180, easing: EASY_EASE });
-    sheetTranslateY.value = withTiming(INITIAL_OFFSET, { duration: 200, easing: EASY_EASE });
-    setTimeout(() => {
-      onClose();
-    }, 190);
-  }, [backdropOpacity, sheetTranslateY, onClose]);
-
-  const backdropStyle = useAnimatedStyle(() => ({
-    opacity: backdropOpacity.value,
-  }));
-
-  const sheetStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: sheetTranslateY.value }],
-  }));
 
   useEffect(() => {
     if (!visible) return;
@@ -138,107 +90,89 @@ export function FocusScheduleAppPickerModal({
   );
 
   return (
-    <Modal visible={visible} animationType="none" transparent onRequestClose={handleDismiss}>
-      <View style={styles.overlay}>
-        <Animated.View style={[styles.backdrop, backdropStyle]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={handleDismiss} />
-        </Animated.View>
-        <Animated.View style={[styles.sheet, sheetStyle]}>
-          <View style={styles.handle} />
-          <View style={styles.header}>
-            <View style={styles.headerText}>
-              <Text style={styles.title}>Schedule apps</Text>
-              <Text style={styles.subtitle}>
-                Selected apps automatically activate strict mode during schedule hours
-              </Text>
-            </View>
-            <Pressable onPress={handleDismiss} style={styles.closeBtn} hitSlop={12}>
-              <VoidIcon name="x" size={18} color={Design.colors.textMuted} />
-            </Pressable>
-          </View>
-
-          <View style={styles.searchBar}>
-            <VoidIcon name="search" size={16} color={Design.colors.textMuted} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Search all installed apps"
-              placeholderTextColor={Design.colors.textSubtle}
-              value={search}
-              onChangeText={setSearch}
-            />
-          </View>
-
-          <Text style={styles.countLabel}>
-            {selectedAppIds.length} scheduled · {apps.length} installed apps
-          </Text>
-
-          <FlatList
-            data={loading ? [] : filteredApps}
-            keyExtractor={(item) => item.packageName}
-            renderItem={renderItem}
-            style={styles.list}
-            contentContainerStyle={styles.listContent}
-            keyboardShouldPersistTaps="handled"
-            ListEmptyComponent={
-              loading ? (
-                <Text style={styles.loadingText}>Loading apps...</Text>
-              ) : apps.length === 0 ? (
-                <View style={styles.empty}>
-                  <Text style={styles.emptyTitle}>Usage Access Required</Text>
-                  <Text style={styles.emptySubtitle}>
-                    Grant Usage Access permission to view and schedule installed apps.
+    <VoidBottomSheet
+      visible={visible}
+      onClose={onClose}
+      maxHeightRatio={0.85}
+      sheetStyle={styles.sheetInner}
+    >
+      {({ dismiss, dragHandlers }) => {
+        const handleDismiss = () => dismiss();
+        return (
+          <>
+            <View {...dragHandlers}>
+              <View style={styles.header}>
+                <View style={styles.headerText}>
+                  <Text style={styles.title}>Schedule apps</Text>
+                  <Text style={styles.subtitle}>
+                    Selected apps automatically activate strict mode during schedule hours
                   </Text>
-                  <Pressable
-                    style={styles.permBtn}
-                    onPress={async () => {
-                      await openUsageStatsSettingsDirect();
-                    }}
-                  >
-                    <Text style={styles.permBtnText}>Grant Permission</Text>
-                  </Pressable>
                 </View>
-              ) : (
-                <Text style={styles.loadingText}>No apps match your search</Text>
-              )
-            }
-          />
+                <Pressable onPress={handleDismiss} style={styles.closeBtn} hitSlop={12}>
+                  <VoidIcon name="x" size={18} color={Design.colors.textMuted} />
+                </Pressable>
+              </View>
+            </View>
 
-          <Pressable style={styles.doneBtn} onPress={handleDismiss}>
-            <Text style={styles.doneText}>Done</Text>
-          </Pressable>
-        </Animated.View>
-      </View>
-    </Modal>
+            <View style={styles.searchBar}>
+              <VoidIcon name="search" size={16} color={Design.colors.textMuted} />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Search all installed apps"
+                placeholderTextColor={Design.colors.textSubtle}
+                value={search}
+                onChangeText={setSearch}
+              />
+            </View>
+
+            <Text style={styles.countLabel}>
+              {selectedAppIds.length} scheduled · {apps.length} installed apps
+            </Text>
+
+            <FlatList
+              data={loading ? [] : filteredApps}
+              keyExtractor={(item) => item.packageName}
+              renderItem={renderItem}
+              style={styles.list}
+              contentContainerStyle={styles.listContent}
+              keyboardShouldPersistTaps="handled"
+              ListEmptyComponent={
+                loading ? (
+                  <Text style={styles.loadingText}>Loading apps...</Text>
+                ) : apps.length === 0 ? (
+                  <View style={styles.empty}>
+                    <Text style={styles.emptyTitle}>Usage Access Required</Text>
+                    <Text style={styles.emptySubtitle}>
+                      Grant Usage Access permission to view and schedule installed apps.
+                    </Text>
+                    <Pressable
+                      style={styles.permBtn}
+                      onPress={async () => {
+                        await openUsageStatsSettingsDirect();
+                      }}
+                    >
+                      <Text style={styles.permBtnText}>Grant Permission</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Text style={styles.loadingText}>No apps match your search</Text>
+                )
+              }
+            />
+
+            <Pressable style={styles.doneBtn} onPress={handleDismiss}>
+              <Text style={styles.doneText}>Done</Text>
+            </Pressable>
+          </>
+        );
+      }}
+    </VoidBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(4, 4, 6, 0.55)',
-  },
-  sheet: {
-    backgroundColor: Design.colors.surfaceSolid,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderTopWidth: 1,
-    borderColor: Design.colors.glassBorder,
+  sheetInner: {
     paddingHorizontal: Design.spacing.lg,
-    paddingBottom: Platform.OS === 'ios' ? 36 : 24,
-    maxHeight: '85%',
-  },
-  handle: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: Design.colors.borderStrong,
-    alignSelf: 'center',
-    marginTop: 10,
-    marginBottom: 12,
   },
   header: {
     flexDirection: 'row',

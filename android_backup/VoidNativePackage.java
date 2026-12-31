@@ -1,4 +1,4 @@
-package com.ataturkcech.xvoid;
+package com.voiddetox.app;
 
 import com.facebook.react.ReactPackage;
 import com.facebook.react.bridge.NativeModule;

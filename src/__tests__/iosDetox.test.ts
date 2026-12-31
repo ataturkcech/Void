@@ -6,6 +6,7 @@ import {
 } from '../services/installedApps';
 import { parseInterceptUrl } from '../services/appShield';
 import { getIOSDetoxSetupInstructions } from '../services/iosScreenTime';
+import { computeIOSAntiScrollSeconds } from '../services/iosAntiScrollCountdown';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -110,6 +111,11 @@ export function runIOSDetoxTests() {
   assert(instructions.includes('Apple Shortcuts'), 'Instructions missing Shortcuts');
   assert(instructions.includes('Instagram'), 'Instructions missing app name');
   assert(instructions.includes('void://detox'), 'Instructions missing URL scheme');
+
+  // 6. Test iOS Anti-Scroll countdown duration calculation
+  assert(computeIOSAntiScrollSeconds(5, true) === 60, 'Message someone should use 60s countdown');
+  assert(computeIOSAntiScrollSeconds(3, false) === 180, '3 min pass should use 180s countdown');
+  assert(computeIOSAntiScrollSeconds(0.5, false) === 60, 'Countdown should clamp to minimum 60s');
 
   console.log('All iOS Detox Compatibility tests passed successfully!');
 }

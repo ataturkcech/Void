@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -8,16 +8,117 @@ import {
   TouchableOpacity,
   StatusBar,
   Modal,
+  LayoutChangeEvent,
 } from 'react-native';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { useVoidStore } from '../src/store/useVoidStore';
 import { Design } from '../src/theme/design';
 import { CircularTimePickerModal } from '../src/components/ui/CircularTimePickerModal';
+import { ActiveDaysPickerModal } from '../src/components/ui/ActiveDaysPickerModal';
 import { CustomOpeningReasonsModal } from '../src/components/ui/CustomOpeningReasonsModal';
 import { Toggle } from '../src/components/ui/Toggle';
 import { HoldButton } from '../src/components/ui/HoldButton';
+import { CalmSpreadView } from '../src/components/ui/CalmSpreadView';
+
+const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const COLLAPSE_EASE = Easing.bezier(0.22, 1, 0.36, 1);
+const COLLAPSE_DURATION = 260;
+
+function CollapsibleSection({
+  expanded,
+  children,
+}: {
+  expanded: boolean;
+  children: React.ReactNode;
+}) {
+  const [measuredHeight, setMeasuredHeight] = useState(0);
+  const animHeight = useSharedValue(0);
+  const animOpacity = useSharedValue(expanded ? 1 : 0);
+  const hasInitialized = useRef(false);
+
+  const handleLayout = (e: LayoutChangeEvent) => {
+    const h = e.nativeEvent.layout.height;
+    if (h > 0 && Math.abs(h - measuredHeight) > 0.5) {
+      setMeasuredHeight(h);
+      if (!hasInitialized.current) {
+        hasInitialized.current = true;
+        if (expanded) {
+          animHeight.value = h;
+          animOpacity.value = 1;
+        }
+      } else if (expanded) {
+        animHeight.value = withTiming(h, {
+          duration: COLLAPSE_DURATION,
+          easing: COLLAPSE_EASE,
+        });
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!hasInitialized.current && measuredHeight === 0) return;
+    hasInitialized.current = true;
+    if (expanded) {
+      animHeight.value = withTiming(measuredHeight, {
+        duration: COLLAPSE_DURATION,
+        easing: COLLAPSE_EASE,
+      });
+      animOpacity.value = withTiming(1, {
+        duration: COLLAPSE_DURATION,
+        easing: COLLAPSE_EASE,
+      });
+    } else {
+      animHeight.value = withTiming(0, {
+        duration: COLLAPSE_DURATION,
+        easing: COLLAPSE_EASE,
+      });
+      animOpacity.value = withTiming(0, {
+        duration: Math.round(COLLAPSE_DURATION * 0.75),
+        easing: COLLAPSE_EASE,
+      });
+    }
+  }, [expanded, measuredHeight, animHeight, animOpacity]);
+
+  const containerStyle = useAnimatedStyle(() => ({
+    height: animHeight.value,
+    opacity: animOpacity.value,
+    overflow: 'hidden' as const,
+  }));
+
+  return (
+    <Animated.View
+      style={containerStyle}
+      pointerEvents={expanded ? 'auto' : 'none'}
+      accessibilityElementsHidden={!expanded}
+      importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}
+    >
+      <View style={styles.collapsibleInner} onLayout={handleLayout}>
+        {children}
+      </View>
+    </Animated.View>
+  );
+}
+
+function formatTime(hour: number, minute: number = 0): string {
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function formatDaysSummary(days: number[]): string {
+  if (!days || days.length === 0) return 'Never';
+  if (days.length === 7) return 'Every day';
+  const sorted = [...days].sort((a, b) => a - b);
+  if (sorted.length === 5 && sorted.every((d, i) => d === i + 1)) return 'Weekdays';
+  if (sorted.length === 2 && sorted[0] === 0 && sorted[1] === 6) return 'Weekends';
+  return sorted.map((d) => DAY_LABELS[d]).join(', ');
+}
 
 export default function AppInfoScreen() {
   const router = useRouter();
@@ -40,6 +141,8 @@ export default function AppInfoScreen() {
   const _perAppStrictMode = useVoidStore((s) => s.perAppStrictMode);
   const _perAppAlternatives = useVoidStore((s) => s.perAppAlternatives);
   const _perAppSleepSchedule = useVoidStore((s) => s.perAppSleepSchedule);
+  const _perAppFocusSchedule = useVoidStore((s) => s.perAppFocusSchedule);
+  const _perAppSleepConfig = useVoidStore((s) => s.perAppSleepConfig);
   const _dailyPassHistory = useVoidStore((s) => s.dailyPassHistory);
   const getDailyPassesRemaining = useVoidStore((s) => s.getDailyPassesRemaining);
   const getAppPassLimit = useVoidStore((s) => s.getAppPassLimit);
@@ -53,17 +156,27 @@ export default function AppInfoScreen() {
   const setAppStrictMode = useVoidStore((s) => s.setAppStrictMode);
 
   const focusSchedule = useVoidStore((s) => s.focusSchedule);
-  const toggleFocusScheduleApp = useVoidStore((s) => s.toggleFocusScheduleApp);
+  const getAppFocusSchedule = useVoidStore((s) => s.getAppFocusSchedule);
+  const updateAppFocusSchedule = useVoidStore((s) => s.updateAppFocusSchedule);
   const getAppAlternatives = useVoidStore((s) => s.getAppAlternatives);
   const setAppAlternatives = useVoidStore((s) => s.setAppAlternatives);
-  const getAppSleepSchedule = useVoidStore((s) => s.getAppSleepSchedule);
-  const setAppSleepSchedule = useVoidStore((s) => s.setAppSleepSchedule);
+  const getAppSleepConfig = useVoidStore((s) => s.getAppSleepConfig);
+  const updateAppSleepConfig = useVoidStore((s) => s.updateAppSleepConfig);
 
   // Modal states
   const [showDurationModal, setShowDurationModal] = useState(false);
   const [showPassModal, setShowPassModal] = useState(false);
   const [showAntiScrollModal, setShowAntiScrollModal] = useState(false);
   const [showReasonsModal, setShowReasonsModal] = useState(false);
+  const [showActiveDaysModal, setShowActiveDaysModal] = useState(false);
+  const [scheduleTimePicker, setScheduleTimePicker] = useState<{
+    type: 'focusStart' | 'focusEnd' | 'sleepStart' | 'sleepEnd';
+    title: string;
+    subtitle: string;
+    value: number;
+    initialMinute: number;
+    presets: number[];
+  } | null>(null);
 
   // 3-step friction for stop guarding: 0 = closed, 1 = are you sure, 2 = 3s hold, 3 = final tap button
   const [frictionStep, setFrictionStep] = useState<number>(0);
@@ -73,8 +186,8 @@ export default function AppInfoScreen() {
   const durationMinutes = getAppDuration(packageName);
   const antiScrollMinutes = getAppAntiScroll(packageName);
   const isStrictMode = getAppStrictMode(packageName);
-  const isFocusScheduled = (focusSchedule.appIds ?? []).includes(packageName);
-  const isSleepScheduled = getAppSleepSchedule(packageName);
+  const appFocusSchedule = getAppFocusSchedule(packageName);
+  const appSleepConfig = getAppSleepConfig(packageName);
   const appAlternatives = getAppAlternatives(packageName);
 
   // Visual passes streak representation: scaled cleanly to fit container
@@ -91,79 +204,87 @@ export default function AppInfoScreen() {
     return arr;
   }, [dailyLimit, remainingPasses]);
 
+  const handleGoBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)');
+    }
+  };
+
   const handleRemoveApp = () => {
     if (packageName && selectedAppIds.includes(packageName)) {
       toggleApp(packageName);
     }
-    router.back();
+    handleGoBack();
   };
 
   return (
     <View style={styles.rootContainer}>
       <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
 
-      <View style={[styles.container, { paddingTop: Math.max(insets.top, 24) }]}>
-        {/* Header: Back arrow, App Name, Top right Stats Icon */}
-        <View style={styles.headerRow}>
-          <TouchableOpacity
-            style={styles.iconButton}
-            activeOpacity={0.7}
-            onPress={() => router.back()}
-            hitSlop={12}
-            accessibilityRole="button"
-            accessibilityLabel="Back to Home"
-          >
-            <Svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-              <Path
-                d="M19 12H5M5 12L12 19M5 12L12 5"
-                stroke="#FCFBFD"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </Svg>
-          </TouchableOpacity>
-
-          <View style={styles.headerTitleWrap}>
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              {appName}
-            </Text>
-          </View>
-
-          {/* Top-Right Stats / Analytics Button -> Navigates to App-Stats */}
-          <TouchableOpacity
-            style={[styles.iconButton, styles.statsButton]}
-            activeOpacity={0.7}
-            onPress={() =>
-              router.push({
-                pathname: '/app-stats' as any,
-                params: { packageName, appName },
-              })
-            }
-            hitSlop={12}
-            accessibilityRole="button"
-            accessibilityLabel="View app statistics"
-          >
-            <Svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <Path
-                d="M18 20V10M12 20V4M6 20V14"
-                stroke="#FCFBFD"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </Svg>
-          </TouchableOpacity>
-        </View>
-
+      <CalmSpreadView style={styles.container}>
         <ScrollView
           style={styles.scroll}
           contentContainerStyle={[
             styles.scrollContent,
-            { paddingBottom: insets.bottom + 48 },
+            { paddingTop: Math.max(insets.top, 24), paddingBottom: insets.bottom + 48 },
           ]}
           showsVerticalScrollIndicator={false}
         >
+          {/* Header: Back arrow, App Name, Top right Stats Icon */}
+          <View style={styles.headerRow}>
+            <TouchableOpacity
+              style={styles.iconButton}
+              activeOpacity={0.7}
+              onPress={handleGoBack}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel="Back to Home"
+            >
+              <Svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                <Path
+                  d="M19 12H5M5 12L12 19M5 12L12 5"
+                  stroke="#FCFBFD"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
+            </TouchableOpacity>
+
+            <View style={styles.headerTitleWrap}>
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {appName}
+              </Text>
+            </View>
+
+            {/* Top-Right Stats / Analytics Button -> Navigates to App-Stats */}
+            <TouchableOpacity
+              style={[styles.iconButton, styles.statsButton]}
+              activeOpacity={0.7}
+              onPress={() =>
+                router.push({
+                  pathname: '/app-stats' as any,
+                  params: { packageName, appName },
+                })
+              }
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel="View app statistics"
+            >
+              <Svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                <Path
+                  d="M18 20V10M12 20V4M6 20V14"
+                  stroke="#FCFBFD"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
+            </TouchableOpacity>
+          </View>
+
           {/* Status Hero: X passes left + streak ticks */}
           <View style={styles.statusHero}>
             <Text style={styles.passesLeftText}>
@@ -301,17 +422,90 @@ export default function AppInfoScreen() {
 
               <View style={styles.divider} />
 
-              {/* Focus schedule */}
+              {/* Focus / Work schedule */}
               <View style={styles.rowItem}>
                 <View style={styles.rowInfo}>
                   <Text style={styles.rowTitle}>Focus schedule</Text>
                   <Text style={styles.rowDesc}>Enforce during focus hours</Text>
                 </View>
                 <Toggle
-                  value={isFocusScheduled}
-                  onValueChange={() => toggleFocusScheduleApp(packageName)}
+                  value={appFocusSchedule.enabled}
+                  onValueChange={(val) => updateAppFocusSchedule(packageName, { enabled: val })}
                 />
               </View>
+
+              <CollapsibleSection expanded={appFocusSchedule.enabled}>
+                <View style={styles.divider} />
+                <Pressable
+                  style={styles.rowItem}
+                  onPress={() => setShowActiveDaysModal(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Focus active days"
+                >
+                  <View style={styles.rowInfo}>
+                    <Text style={styles.rowTitle}>Active days</Text>
+                    <Text style={styles.rowDesc}>Days focus schedule runs</Text>
+                  </View>
+                  <View style={styles.rowRight}>
+                    <Text style={styles.rowValue}>{formatDaysSummary(appFocusSchedule.days)}</Text>
+                    <Text style={styles.chevron}>›</Text>
+                  </View>
+                </Pressable>
+
+                <View style={styles.divider} />
+                <Pressable
+                  style={styles.rowItem}
+                  onPress={() =>
+                    setScheduleTimePicker({
+                      type: 'focusStart',
+                      title: 'Focus start time',
+                      subtitle: 'Focus schedule begins (24h)',
+                      value: appFocusSchedule.startHour,
+                      initialMinute: appFocusSchedule.startMinute,
+                      presets: [6, 8, 9, 10, 12, 17, 20],
+                    })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel="Focus start time"
+                >
+                  <View style={styles.rowInfo}>
+                    <Text style={styles.rowTitle}>Focus start</Text>
+                  </View>
+                  <View style={styles.rowRight}>
+                    <Text style={styles.rowValue}>
+                      {formatTime(appFocusSchedule.startHour, appFocusSchedule.startMinute)}
+                    </Text>
+                    <Text style={styles.chevron}>›</Text>
+                  </View>
+                </Pressable>
+
+                <View style={styles.divider} />
+                <Pressable
+                  style={styles.rowItem}
+                  onPress={() =>
+                    setScheduleTimePicker({
+                      type: 'focusEnd',
+                      title: 'Focus end time',
+                      subtitle: 'Focus schedule ends (24h)',
+                      value: appFocusSchedule.endHour,
+                      initialMinute: appFocusSchedule.endMinute,
+                      presets: [12, 17, 18, 20, 22, 23],
+                    })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel="Focus end time"
+                >
+                  <View style={styles.rowInfo}>
+                    <Text style={styles.rowTitle}>Focus end</Text>
+                  </View>
+                  <View style={styles.rowRight}>
+                    <Text style={styles.rowValue}>
+                      {formatTime(appFocusSchedule.endHour, appFocusSchedule.endMinute)}
+                    </Text>
+                    <Text style={styles.chevron}>›</Text>
+                  </View>
+                </Pressable>
+              </CollapsibleSection>
 
               <View style={styles.divider} />
 
@@ -322,10 +516,66 @@ export default function AppInfoScreen() {
                   <Text style={styles.rowDesc}>Enforce during nightly sleep hours</Text>
                 </View>
                 <Toggle
-                  value={isSleepScheduled}
-                  onValueChange={(val) => setAppSleepSchedule(packageName, val)}
+                  value={appSleepConfig.enabled}
+                  onValueChange={(val) => updateAppSleepConfig(packageName, { enabled: val })}
                 />
               </View>
+
+              <CollapsibleSection expanded={appSleepConfig.enabled}>
+                <View style={styles.divider} />
+                <Pressable
+                  style={styles.rowItem}
+                  onPress={() =>
+                    setScheduleTimePicker({
+                      type: 'sleepStart',
+                      title: 'Bedtime start',
+                      subtitle: 'Sleep schedule begins (24h)',
+                      value: appSleepConfig.startHour,
+                      initialMinute: appSleepConfig.startMinute,
+                      presets: [21, 22, 23, 0],
+                    })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel="Bedtime start"
+                >
+                  <View style={styles.rowInfo}>
+                    <Text style={styles.rowTitle}>Bedtime (Start)</Text>
+                  </View>
+                  <View style={styles.rowRight}>
+                    <Text style={styles.rowValue}>
+                      {formatTime(appSleepConfig.startHour, appSleepConfig.startMinute)}
+                    </Text>
+                    <Text style={styles.chevron}>›</Text>
+                  </View>
+                </Pressable>
+
+                <View style={styles.divider} />
+                <Pressable
+                  style={styles.rowItem}
+                  onPress={() =>
+                    setScheduleTimePicker({
+                      type: 'sleepEnd',
+                      title: 'Wake time end',
+                      subtitle: 'Sleep schedule ends (24h)',
+                      value: appSleepConfig.endHour,
+                      initialMinute: appSleepConfig.endMinute,
+                      presets: [5, 6, 7, 8, 9],
+                    })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel="Wake time end"
+                >
+                  <View style={styles.rowInfo}>
+                    <Text style={styles.rowTitle}>Wake time (End)</Text>
+                  </View>
+                  <View style={styles.rowRight}>
+                    <Text style={styles.rowValue}>
+                      {formatTime(appSleepConfig.endHour, appSleepConfig.endMinute)}
+                    </Text>
+                    <Text style={styles.chevron}>›</Text>
+                  </View>
+                </Pressable>
+              </CollapsibleSection>
             </View>
           </View>
 
@@ -340,7 +590,7 @@ export default function AppInfoScreen() {
             <Text style={styles.dangerButtonText}>Stop guarding this app</Text>
           </TouchableOpacity>
         </ScrollView>
-      </View>
+      </CalmSpreadView>
 
       {/* Opening Duration Modal: Compact dotted ring with just "x min" */}
       <CircularTimePickerModal
@@ -366,9 +616,9 @@ export default function AppInfoScreen() {
         unit="passes"
         value={dailyLimit}
         min={1}
-        max={30}
+        max={50}
         step={1}
-        presets={[3, 5, 6, 8, 10, 15]}
+        presets={[3, 5, 10, 15, 25, 50]}
         onClose={() => setShowPassModal(false)}
         onSave={(newVal) => {
           setAppPassLimit(packageName, newVal);
@@ -398,6 +648,43 @@ export default function AppInfoScreen() {
         visible={showReasonsModal}
         onClose={() => setShowReasonsModal(false)}
       />
+
+      {/* Per-App Focus Active Days Modal */}
+      <ActiveDaysPickerModal
+        visible={showActiveDaysModal}
+        selectedDays={appFocusSchedule.days}
+        onClose={() => setShowActiveDaysModal(false)}
+        onSave={(newDays) => updateAppFocusSchedule(packageName, { days: newDays })}
+      />
+
+      {/* Per-App Schedule Time Modal */}
+      {scheduleTimePicker && (
+        <CircularTimePickerModal
+          visible={!!scheduleTimePicker}
+          title={scheduleTimePicker.title}
+          subtitle={scheduleTimePicker.subtitle}
+          unit="time"
+          value={scheduleTimePicker.value}
+          initialMinute={scheduleTimePicker.initialMinute}
+          min={0}
+          max={23}
+          step={1}
+          presets={scheduleTimePicker.presets}
+          onClose={() => setScheduleTimePicker(null)}
+          onSave={(newHour, newMinute = 0) => {
+            if (scheduleTimePicker.type === 'focusStart') {
+              updateAppFocusSchedule(packageName, { startHour: newHour, startMinute: newMinute });
+            } else if (scheduleTimePicker.type === 'focusEnd') {
+              updateAppFocusSchedule(packageName, { endHour: newHour, endMinute: newMinute });
+            } else if (scheduleTimePicker.type === 'sleepStart') {
+              updateAppSleepConfig(packageName, { startHour: newHour, startMinute: newMinute });
+            } else if (scheduleTimePicker.type === 'sleepEnd') {
+              updateAppSleepConfig(packageName, { endHour: newHour, endMinute: newMinute });
+            }
+            setScheduleTimePicker(null);
+          }}
+        />
+      )}
 
       {/* 3-step friction modals for Stop Guarding */}
       {frictionStep > 0 && (
@@ -523,7 +810,6 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 20,
     paddingVertical: 12,
     gap: 12,
   },
@@ -533,7 +819,7 @@ const styles = StyleSheet.create({
     borderRadius: 19,
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
+    borderColor: 'rgba(255, 255, 255, 0.055)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -556,12 +842,17 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingHorizontal: 20,
     gap: 20,
-    paddingTop: 12,
+  },
+  collapsibleInner: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
   },
   statusHero: {
     backgroundColor: 'rgba(255, 255, 255, 0.04)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: 'rgba(255, 255, 255, 0.045)',
     borderRadius: 24,
     paddingVertical: 18,
     paddingHorizontal: 16,
@@ -620,7 +911,7 @@ const styles = StyleSheet.create({
   cardGroup: {
     backgroundColor: 'rgba(255, 255, 255, 0.04)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: 'rgba(255, 255, 255, 0.045)',
     borderRadius: 22,
     overflow: 'hidden',
   },
@@ -701,7 +992,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#161616',
     borderRadius: 24,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
+    borderColor: 'rgba(255, 255, 255, 0.055)',
     padding: 22,
     gap: 14,
   },

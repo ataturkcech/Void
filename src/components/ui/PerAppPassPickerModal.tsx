@@ -1,27 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  Modal,
   Pressable,
   FlatList,
   TextInput,
-  Platform,
   Image,
   Vibration,
 } from 'react-native';
-import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withTiming,
-  Easing,
-  runOnJS,
-  cancelAnimation,
-} from 'react-native-reanimated';
 import { Design } from '../../theme/design';
 import { CircularTimePickerModal } from './CircularTimePickerModal';
 import { MorphText } from './MorphText';
+import { VoidBottomSheet } from './VoidBottomSheet';
 import { getInstalledApps } from '../../services/installedApps';
 import {
   InstalledApp,
@@ -30,9 +21,6 @@ import {
   getAppIconSource,
 } from '../../types/void';
 import { useVoidStore } from '../../store/useVoidStore';
-
-const INITIAL_OFFSET = 600;
-const EASY_EASE = Easing.bezier(0.25, 0.1, 0.25, 1.0);
 
 type PerAppPassPickerModalProps = {
   visible: boolean;
@@ -57,42 +45,6 @@ export function PerAppPassPickerModal({
   const defaultPassLimit = useVoidStore((s) => s.settings.dailyPassLimit);
   const setAppPassLimit = useVoidStore((s) => s.setAppPassLimit);
   const hapticFeedback = useVoidStore((s) => s.settings.hapticFeedback);
-
-  const backdropOpacity = useSharedValue(0);
-  const sheetTranslateY = useSharedValue(INITIAL_OFFSET);
-  const isClosingRef = useRef(false);
-  const prevVisibleRef = useRef(false);
-
-  useEffect(() => {
-    if (visible && !prevVisibleRef.current) {
-      isClosingRef.current = false;
-      backdropOpacity.value = 0;
-      sheetTranslateY.value = INITIAL_OFFSET;
-      backdropOpacity.value = withTiming(1, { duration: 320, easing: EASY_EASE });
-      sheetTranslateY.value = withTiming(0, { duration: 340, easing: EASY_EASE });
-    }
-    prevVisibleRef.current = visible;
-  }, [visible, backdropOpacity, sheetTranslateY]);
-
-  const handleDismiss = useCallback(() => {
-    if (isClosingRef.current) return;
-    isClosingRef.current = true;
-    cancelAnimation(backdropOpacity);
-    cancelAnimation(sheetTranslateY);
-    backdropOpacity.value = withTiming(0, { duration: 180, easing: EASY_EASE });
-    sheetTranslateY.value = withTiming(INITIAL_OFFSET, { duration: 200, easing: EASY_EASE });
-    setTimeout(() => {
-      onClose();
-    }, 190);
-  }, [backdropOpacity, sheetTranslateY, onClose]);
-
-  const backdropStyle = useAnimatedStyle(() => ({
-    opacity: backdropOpacity.value,
-  }));
-
-  const sheetStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: sheetTranslateY.value }],
-  }));
 
   useEffect(() => {
     if (!visible) return;
@@ -193,30 +145,46 @@ export function PerAppPassPickerModal({
     [appPassLimits, defaultPassLimit, editingApp, triggerHaptic]
   );
 
-  if (!visible) return null;
-
   return (
-    <>
-      <Modal
-        visible={visible}
-        transparent
-        animationType="none"
-        onRequestClose={handleDismiss}
-      >
-        <View style={styles.overlay}>
-          <Animated.View style={[styles.backdrop, backdropStyle]}>
-            <Pressable style={StyleSheet.absoluteFill} onPress={handleDismiss} />
-          </Animated.View>
-
-          <Animated.View style={[styles.sheet, sheetStyle]}>
-            <View style={styles.handle} />
-
-            <View style={styles.header}>
-              <View style={styles.headerText}>
-                <Text style={styles.title}>Per-App Pass Limits</Text>
-                <Text style={styles.subtitle}>
-                  Tap any app to set daily session passes
-                </Text>
+    <VoidBottomSheet
+      visible={visible}
+      onClose={onClose}
+      maxHeightRatio={0.88}
+      sheetStyle={styles.sheetInner}
+      overlay={
+        editingApp ? (
+          <CircularTimePickerModal
+            visible={!!editingApp}
+            title={`${editingApp.appName} Passes`}
+            subtitle="Allowed intentional sessions per day"
+            unit="passes"
+            value={editingApp.currentLimit}
+            min={0}
+            max={50}
+            step={1}
+            presets={[0, 1, 2, 3, 5, 10, 15, 20]}
+            useModal={false}
+            onClose={() => setEditingApp(null)}
+            onSave={(newVal) => {
+              setAppPassLimit(editingApp.packageName, newVal);
+              setEditingApp(null);
+            }}
+          />
+        ) : null
+      }
+    >
+      {({ dismiss, dragHandlers }) => {
+        const handleDismiss = () => dismiss();
+        return (
+          <>
+            <View {...dragHandlers}>
+              <View style={styles.header}>
+                <View style={styles.headerText}>
+                  <Text style={styles.title}>Per-App Pass Limits</Text>
+                  <Text style={styles.subtitle}>
+                    Tap any app to set daily session passes
+                  </Text>
+                </View>
               </View>
             </View>
 
@@ -281,61 +249,16 @@ export function PerAppPassPickerModal({
             <Pressable style={styles.doneBtn} onPress={handleDismiss}>
               <Text style={styles.doneText}>Done</Text>
             </Pressable>
-          </Animated.View>
-        </View>
-
-        {/* Dial modal for exact value picking */}
-        {editingApp && (
-          <CircularTimePickerModal
-            visible={!!editingApp}
-            title={`${editingApp.appName} Passes`}
-            subtitle="Allowed intentional sessions per day"
-            unit="passes"
-            value={editingApp.currentLimit}
-            min={0}
-            max={50}
-            step={1}
-            presets={[0, 1, 2, 3, 5, 10, 15, 20]}
-            useModal={false}
-            onClose={() => setEditingApp(null)}
-            onSave={(newVal) => {
-              setAppPassLimit(editingApp.packageName, newVal);
-              setEditingApp(null);
-            }}
-          />
-        )}
-      </Modal>
-    </>
+          </>
+        );
+      }}
+    </VoidBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(4, 4, 6, 0.65)',
-  },
-  sheet: {
-    backgroundColor: Design.colors.surfaceSolid,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderTopWidth: 1,
-    borderColor: Design.colors.glassBorder,
+  sheetInner: {
     paddingHorizontal: Design.spacing.lg,
-    paddingBottom: Platform.OS === 'ios' ? 36 : 24,
-    maxHeight: '88%',
-  },
-  handle: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: Design.colors.borderStrong,
-    alignSelf: 'center',
-    marginTop: 10,
-    marginBottom: 12,
   },
   header: {
     flexDirection: 'row',

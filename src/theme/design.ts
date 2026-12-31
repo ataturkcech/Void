@@ -10,9 +10,9 @@ export const Design = {
     surfaceCard: 'rgba(60, 60, 60, 0.35)',
     glass: 'rgba(60, 60, 60, 0.3)',
     glassStrong: 'rgba(60, 60, 60, 0.55)',
-    glassBorder: 'rgba(242, 244, 248, 0.12)',
-    border: 'rgba(242, 244, 248, 0.08)',
-    borderStrong: 'rgba(242, 244, 248, 0.18)',
+    glassBorder: 'rgba(242, 244, 248, 0.055)',
+    border: 'rgba(242, 244, 248, 0.045)',
+    borderStrong: 'rgba(242, 244, 248, 0.09)',
     text: '#FCFBFD',
     textMuted: '#A6A1A1',
     textSubtle: 'rgba(242, 244, 248, 0.45)',
@@ -172,6 +172,6 @@ export const VoidTiming = {
 export const GlassCardStyle = {
   backgroundColor: '#121215',
   borderWidth: 1,
-  borderColor: 'rgba(255, 255, 255, 0.06)',
+  borderColor: 'rgba(255, 255, 255, 0.04)',
   borderRadius: Design.radius.md,
 };

@@ -12,6 +12,7 @@ import {
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProtectedAppRow } from '../../src/components/ui/ProtectedAppRow';
+import { SettingsGuideModal } from '../../src/components/ui/SettingsGuideModal';
 import { VoidIcon } from '../../src/components/ui/VoidIcon';
 import { useVoidStore } from '../../src/store/useVoidStore';
 import { getInstalledApps, prettifyFallbackName } from '../../src/services/installedApps';
@@ -39,6 +40,7 @@ export default function HomeScreen() {
   const [installedAppsList, setInstalledAppsList] = useState<
     Array<{ packageName: string; appName: string; icon?: string | null }>
   >([]);
+  const [guideVisible, setGuideVisible] = useState(false);
 
   // Fetch installed apps on mount
   useEffect(() => {
@@ -118,12 +120,12 @@ export default function HomeScreen() {
     <View style={styles.rootContainer}>
       <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
 
-      <View style={[styles.container, { paddingTop: Math.max(insets.top, 24) + 16 }]}>
+      <View style={styles.container}>
         <ScrollView
           style={styles.scroll}
           contentContainerStyle={[
             styles.scrollContent,
-            { paddingBottom: insets.bottom + 120 },
+            { paddingTop: Math.max(insets.top, 24) + 16, paddingBottom: insets.bottom + 120 },
           ]}
           showsVerticalScrollIndicator={false}
           onScroll={scrollNavBar.onScroll}
@@ -203,17 +205,31 @@ export default function HomeScreen() {
               <Text style={styles.emptyDesc}>
                 Choose the apps you want Void to shield with mindful pauses before scrolling.
               </Text>
-              <TouchableOpacity
-                style={styles.emptyButton}
-                activeOpacity={0.85}
-                onPress={() => router.push('/apps' as any)}
-              >
-                <Text style={styles.emptyButtonText}>Select apps</Text>
-              </TouchableOpacity>
+              <View style={styles.emptyActions}>
+                <TouchableOpacity
+                  style={styles.emptyButton}
+                  activeOpacity={0.85}
+                  onPress={() => router.push('/apps' as any)}
+                >
+                  <Text style={styles.emptyButtonText}>Select apps</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.guideButton}
+                  activeOpacity={0.8}
+                  onPress={() => setGuideVisible(true)}
+                >
+                  <Text style={styles.guideButtonText}>Settings guide</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           )}
         </ScrollView>
       </View>
+
+      <SettingsGuideModal
+        visible={guideVisible}
+        onClose={() => setGuideVisible(false)}
+      />
     </View>
   );
 }
@@ -280,7 +296,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     backgroundColor: '#161616',
     borderWidth: 1,
-    borderColor: 'rgba(242, 244, 248, 0.1)',
+    borderColor: 'rgba(242, 244, 248, 0.05)',
     gap: 12,
   },
   permissionAlertLeft: {
@@ -337,8 +353,13 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     maxWidth: 280,
   },
-  emptyButton: {
+  emptyActions: {
     marginTop: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  emptyButton: {
     paddingHorizontal: 20,
     paddingVertical: 10,
     borderRadius: 14,
@@ -348,5 +369,18 @@ const styles = StyleSheet.create({
     fontFamily: Design.fonts.semibold,
     fontSize: 13,
     color: '#010101',
+  },
+  guideButton: {
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderWidth: 1,
+    borderColor: 'rgba(242, 244, 248, 0.06)',
+  },
+  guideButtonText: {
+    fontFamily: Design.fonts.medium,
+    fontSize: 13,
+    color: '#FCFBFD',
   },
 });

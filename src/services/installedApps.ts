@@ -362,6 +362,13 @@ export async function getInstalledApps(forceRefresh: boolean = false): Promise<I
     return [];
   }
 
+  const hasUsageAccess = await hasUsageStatsPermission();
+  if (!hasUsageAccess) {
+    cachedApps = null;
+    cachedAt = 0;
+    return [];
+  }
+
   const now = Date.now();
   if (!forceRefresh && cachedApps !== null && (now - cachedAt) < CACHE_TTL_MS) {
     return cachedApps;
@@ -447,7 +454,7 @@ export async function getInstalledApps(forceRefresh: boolean = false): Promise<I
 
   const BLOCKED_UTILITY_PKGS = new Set([
     ...BLOCKED_KNOWN_NON_USER_PKGS,
-    "com.ataturkcech.xvoid",
+    "com.voiddetox.app",
     "com.android.vending",
     "com.google.android.packageinstaller",
     "com.android.packageinstaller",

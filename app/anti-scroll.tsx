@@ -8,6 +8,7 @@ import {
   Vibration,
   Platform,
   AppState,
+  useWindowDimensions,
 } from 'react-native';
 import Animated, {
   useSharedValue,
@@ -21,6 +22,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, router } from 'expo-router';
 import { VoidIcon } from '../src/components/ui/VoidIcon';
 import { VoidSlideButton } from '../src/components/ui/VoidSlideButton';
+import { EnjoyTheLoopOverlay, useEnjoyLoopTransition } from '../src/components/ui/EnjoyTheLoopOverlay';
 import { Design } from '../src/theme/voidTheme';
 import { useVoidStore } from '../src/store/useVoidStore';
 import {
@@ -83,6 +85,13 @@ export default function AntiScrollModal() {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [actionsUnlocked, setActionsUnlocked] = useState<boolean>(() => Math.max(0, Math.floor(breathingSeconds)) <= 0);
   const [isButtonsReversed, setIsButtonsReversed] = useState<boolean>(() => Math.random() < 0.5);
+  const isMessageSomeone = userIntention.trim().toLowerCase().includes('message');
+  const {
+    isTransitioning,
+    contentFadeStyle,
+    loopTextStyle,
+    runEnjoyLoopSequence,
+  } = useEnjoyLoopTransition();
 
   const antiScrollEnabled = useVoidStore((s) => s.settings.antiScrollEnabled);
   const selectedAppIds = useVoidStore((s) => s.selectedAppIds);
@@ -98,6 +107,11 @@ export default function AntiScrollModal() {
   }, [isInvalidApp]);
 
   const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const isCompactHeight = height < 700;
+  const horizontalPad = width < 360 ? 18 : 26;
+  const titleFontSize = Math.min(28, Math.max(22, Math.round(width * 0.072)));
+  const titleLineHeight = Math.round(titleFontSize * 1.28);
   const topInset = Math.max(insets.top, Platform.OS === 'android' ? 28 : 0);
   const bottomInset = Math.max(insets.bottom, Platform.OS === 'android' ? 12 : 0);
 
@@ -117,17 +131,25 @@ export default function AntiScrollModal() {
     }
 
     let prevAppState = AppState.currentState;
+    let bgResetTimer: ReturnType<typeof setTimeout> | null = null;
     const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && bgResetTimer) {
+        clearTimeout(bgResetTimer);
+        bgResetTimer = null;
+      }
       if (prevAppState === 'active' && nextState === 'background') {
         clearDetoxDedupe();
-        try {
-          router.replace('/(tabs)');
-        } catch {}
+        bgResetTimer = setTimeout(() => {
+          if (AppState.currentState !== 'active') {
+            try { router.replace('/(tabs)'); } catch {}
+          }
+        }, 250);
       }
       prevAppState = nextState;
     });
 
     return () => {
+      if (bgResetTimer) clearTimeout(bgResetTimer);
       subscription.remove();
     };
   }, [targetPackageName]);
@@ -189,7 +211,7 @@ export default function AntiScrollModal() {
         router.replace('/(tabs)');
       } catch {}
     } else {
-      await handleExitToHome();
+      await handleExitToHome(targetPackageName);
     }
   }, [isSubmitting, hapticEnabled, targetPackageName]);
 
@@ -216,6 +238,15 @@ export default function AntiScrollModal() {
     }
   }, [isSubmitting, hapticEnabled, targetPackageName, selectedMinutes]);
 
+  const handleContinueFromSlider = useCallback(async () => {
+    if (isSubmitting) return;
+    if (isMessageSomeone) {
+      await handleConfirmTime();
+      return;
+    }
+    await runEnjoyLoopSequence(() => handleConfirmTime());
+  }, [isSubmitting, isMessageSomeone, handleConfirmTime, runEnjoyLoopSequence]);
+
   if (isInvalidApp || !targetPackageName) {
     return null;
   }
@@ -224,23 +255,30 @@ export default function AntiScrollModal() {
     <View style={styles.container}>
       <View style={styles.root}>
         <StatusBar hidden={true} />
-      <View
+      <Animated.View
+        needsOffscreenAlphaCompositing
         style={[
           styles.content,
           {
-            paddingTop: Math.max(topInset + 18, 30),
-            paddingBottom: Math.max(bottomInset + 20, 26),
+            paddingHorizontal: horizontalPad,
+            paddingTop: Math.max(topInset + (isCompactHeight ? 10 : 18), isCompactHeight ? 18 : 30),
+            paddingBottom: Math.max(bottomInset + (isCompactHeight ? 12 : 20), isCompactHeight ? 16 : 26),
           },
+          contentFadeStyle,
         ]}
+        pointerEvents={isTransitioning ? 'none' : 'auto'}
       >
         <Animated.View style={[styles.heroSection, heroAnimStyle]}>
           <View style={styles.statWrap}>
-            <Text style={styles.statTitle}>
+            <Text
+              maxFontSizeMultiplier={1.15}
+              style={[styles.statTitle, { fontSize: titleFontSize, lineHeight: titleLineHeight }]}
+            >
               You scrolled {actualScrollCount} times in{' '}
               <Text style={styles.appNameHighlight}>{targetAppName}</Text>
             </Text>
 
-            <Text style={styles.subheadingText}>
+            <Text maxFontSizeMultiplier={1.15} style={styles.subheadingText}>
               {getPlayfulReminderQuestion(userIntention)}
             </Text>
           </View>
@@ -296,7 +334,15 @@ export default function AntiScrollModal() {
                   accessibilityLabel="Yes, I finished"
                 >
                   <VoidIcon name="home" size={16} color={VOID_BLACK} />
-                  <Text style={styles.primaryButtonText}>Yes, I finished</Text>
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                    maxFontSizeMultiplier={1.15}
+                    style={styles.primaryButtonText}
+                  >
+                    Yes, I finished
+                  </Text>
                 </TouchableOpacity>
               );
 
@@ -306,7 +352,8 @@ export default function AntiScrollModal() {
                   label={`Slide to continue (${selectedMinutes}m)`}
                   disabled={isSubmitting}
                   hapticEnabled={hapticEnabled}
-                  onConfirm={handleConfirmTime}
+                  completionHoldMs={isMessageSomeone ? 0 : undefined}
+                  onConfirm={handleContinueFromSlider}
                 />
               );
 
@@ -328,7 +375,8 @@ export default function AntiScrollModal() {
             })()}
           </View>
         </Animated.View>
-      </View>
+      </Animated.View>
+      <EnjoyTheLoopOverlay animatedStyle={loopTextStyle} />
     </View>
     </View>
   );
@@ -362,24 +410,28 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   statTitle: {
+    width: '100%',
     color: VOID_SILVER,
     fontFamily: Design.fonts.semibold,
     fontSize: 28,
     lineHeight: 36,
     letterSpacing: -0.8,
     textAlign: 'center',
+    includeFontPadding: false,
   },
   appNameHighlight: {
     color: VOID_SILVER,
     fontFamily: Design.fonts.bold,
   },
   subheadingText: {
+    width: '100%',
     color: VOID_TEXT_MUTED,
     fontFamily: Design.fonts.regular,
     fontSize: 15,
     lineHeight: 22,
     textAlign: 'center',
     paddingHorizontal: 12,
+    includeFontPadding: false,
   },
   intentionCard: {
     width: '100%',
@@ -387,7 +439,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(236, 240, 247, 0.04)',
     borderRadius: Design.radius.lg,
     borderWidth: 1,
-    borderColor: 'rgba(242, 246, 252, 0.12)',
+    borderColor: 'rgba(242, 246, 252, 0.055)',
     paddingVertical: 18,
     paddingHorizontal: 20,
     alignItems: 'center',
@@ -481,7 +533,9 @@ const styles = StyleSheet.create({
     color: VOID_BLACK,
     fontFamily: Design.fonts.semibold,
     fontSize: 16,
-    letterSpacing: 0.2,
+    letterSpacing: 0.1,
+    includeFontPadding: false,
+    flexShrink: 1,
   },
   secondaryButton: {
     backgroundColor: 'rgba(236, 240, 247, 0.03)',

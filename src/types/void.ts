@@ -208,6 +208,15 @@ export function isDayStreakSuccessful(entry?: DailyPassUsage): boolean {
   return (prevented / total) >= 0.30;
 }
 
+export type PerAppScheduleConfig = {
+  enabled?: boolean;
+  startHour?: number;
+  startMinute?: number;
+  endHour?: number;
+  endMinute?: number;
+  days?: number[];
+};
+
 export type FocusSchedule = {
   enabled: boolean;
   startHour: number;
@@ -224,6 +233,46 @@ export type FocusSchedule = {
   sleepEndHour?: number;
   sleepEndMinute?: number;
 };
+
+export type OpeningReasonMode = 'standard' | 'non_blocking';
+
+export type OpeningReasonRule = {
+  /** 'standard' = normal pass & block on expiry; 'non_blocking' = keep app open & show top hover warning to add time */
+  mode: OpeningReasonMode;
+  /** Extra minutes added when tapping the top hover warning (e.g. 5) */
+  extendMinutes: number;
+  /** Whether selecting this reason deducts a daily pass (defaults to true for standard, false for non_blocking) */
+  consumePass?: boolean;
+};
+
+export const DEFAULT_OPENING_REASON_RULES: Record<string, OpeningReasonRule> = {
+  'Post something': {
+    mode: 'non_blocking',
+    extendMinutes: 5,
+    consumePass: false,
+  },
+};
+
+export function getOpeningReasonRule(
+  reason: string | undefined,
+  rules?: Record<string, OpeningReasonRule>,
+): OpeningReasonRule {
+  if (!reason) {
+    return { mode: 'standard', extendMinutes: 5, consumePass: true };
+  }
+  const trimmed = reason.trim();
+  const source = rules ?? DEFAULT_OPENING_REASON_RULES;
+  if (source[trimmed]) {
+    return source[trimmed];
+  }
+  const lower = trimmed.toLowerCase();
+  for (const [key, rule] of Object.entries(source)) {
+    if (key.trim().toLowerCase() === lower) {
+      return rule;
+    }
+  }
+  return { mode: 'standard', extendMinutes: 5, consumePass: true };
+}
 
 export type VoidSettings = {
   detoxEnabled: boolean;
@@ -245,6 +294,7 @@ export type VoidSettings = {
   dmPassesPerHour?: number;
   appPassLimits?: Record<string, number>;
   customOpeningReasons?: string[];
+  openingReasonRules?: Record<string, OpeningReasonRule>;
 };
 
 export type MindfulAlternative = {
@@ -378,15 +428,15 @@ export const DEFAULT_SETTINGS: VoidSettings = {
   breathingSeconds: 4,
   dailyPassLimit: 3,
   appPassLimits: {},
-  showAlternatives: true,
+  showAlternatives: false,
   soundEnabled: false,
   strictMode: false,
   theme: 'dark',
-  antiScrollEnabled: true,
+  antiScrollEnabled: false,
   antiScrollMaxCount: 10,
   antiScrollDefaultIntention: 'Message someone',
-  sessionDurationEnabled: true,
-  dailyPassLimitEnabled: true,
+  sessionDurationEnabled: false,
+  dailyPassLimitEnabled: false,
   dmPassesPerHour: 6,
   customOpeningReasons: [
     'Message someone',
@@ -394,6 +444,7 @@ export const DEFAULT_SETTINGS: VoidSettings = {
     'Check something specific',
     'Just checking',
   ],
+  openingReasonRules: DEFAULT_OPENING_REASON_RULES,
 };
 
 export const DEFAULT_SCHEDULE: FocusSchedule = {

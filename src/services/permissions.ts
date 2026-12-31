@@ -1,5 +1,7 @@
-import { Alert, AlertButton, AppState, Platform, Linking } from 'react-native';
+import { AppState, Platform, Linking } from 'react-native';
 import * as IntentLauncher from 'expo-intent-launcher';
+import { showVoidDialog } from '../store/useDialogStore';
+import type { VoidDialogAction } from '../components/ui/VoidDialogModal';
 import {
   hasUsageStatsPermission,
   hasOverlayPermission,
@@ -57,7 +59,7 @@ export async function openAppSettings(): Promise<void> {
     try {
       await IntentLauncher.startActivityAsync(
         IntentLauncher.ActivityAction.APPLICATION_DETAILS_SETTINGS,
-        { data: `package:com.ataturkcech.xvoid` }
+        { data: `package:com.voiddetox.app` }
       );
     } catch (e2) {
       console.error('Error opening Linking settings:', e2);
@@ -88,19 +90,46 @@ export async function openUsageStatsSettingsDirect(): Promise<void> {
 export async function openAccessibilitySettingsDirect(): Promise<void> {
   const platformState = getAccessibilityPlatformState();
   if (!platformState.interceptionSupported) {
-    Alert.alert('Accessibility unavailable', getAccessibilitySetupMessage(), [{ text: 'OK' }]);
+    await new Promise<void>((resolve) => {
+      showVoidDialog({
+        title: 'Accessibility unavailable',
+        body: getAccessibilitySetupMessage(),
+        actions: [{ label: 'OK', tone: 'primary', onPress: () => resolve() }],
+        onDismiss: () => resolve(),
+      });
+    });
     return;
   }
 
   await new Promise<void>((resolve) => {
-    const buttons: AlertButton[] = [
-      { text: 'Cancel', style: 'cancel', onPress: () => resolve() },
+    const actions: VoidDialogAction[] = [
+      {
+        label: 'Go to Settings',
+        tone: 'primary',
+        onPress: async () => {
+          try {
+            await openAccessibilitySettings();
+          } catch (e) {
+            console.error('Error opening accessibility settings:', e);
+            try {
+              await IntentLauncher.startActivityAsync(
+                IntentLauncher.ActivityAction.ACCESSIBILITY_SETTINGS
+              );
+            } catch (e2) {
+              console.error('Fallback failed:', e2);
+              await openAppSettings();
+            }
+          } finally {
+            resolve();
+          }
+        },
+      },
     ];
 
     if (platformState.requiresRestrictedSettingsBypass) {
-      buttons.push({
-        text: 'Open App Info',
-        style: 'default' as const,
+      actions.push({
+        label: 'Open App Info',
+        tone: 'secondary',
         onPress: async () => {
           try {
             await openAppSettings();
@@ -111,34 +140,18 @@ export async function openAccessibilitySettingsDirect(): Promise<void> {
       });
     }
 
-    buttons.push({
-      text: 'Go to Settings',
-      style: 'default' as const,
-      onPress: async () => {
-        try {
-          await openAccessibilitySettings();
-        } catch (e) {
-          console.error('Error opening accessibility settings:', e);
-          try {
-            await IntentLauncher.startActivityAsync(
-              IntentLauncher.ActivityAction.ACCESSIBILITY_SETTINGS
-            );
-          } catch (e2) {
-            console.error('Fallback failed:', e2);
-            await openAppSettings();
-          }
-        } finally {
-          resolve();
-        }
-      },
+    actions.push({
+      label: 'Cancel',
+      tone: 'cancel',
+      onPress: () => resolve(),
     });
 
-    Alert.alert(
-      `Turn on ${platformState.accessibilityServiceName}`,
-      getAccessibilitySetupMessage(),
-      buttons,
-      { cancelable: true, onDismiss: () => resolve() }
-    );
+    showVoidDialog({
+      title: `Turn on ${platformState.accessibilityServiceName}`,
+      body: getAccessibilitySetupMessage(),
+      actions,
+      onDismiss: () => resolve(),
+    });
   });
 }
 
@@ -151,7 +164,7 @@ export async function openOverlaySettingsDirect(): Promise<void> {
     try {
       await IntentLauncher.startActivityAsync(
         IntentLauncher.ActivityAction.MANAGE_OVERLAY_PERMISSION,
-        { data: `package:com.ataturkcech.xvoid` }
+        { data: `package:com.voiddetox.app` }
       );
     } catch (e2) {
       console.error('Fallback failed:', e2);
@@ -190,18 +203,18 @@ export async function requestPermissionSingle(
   const cfg = config[permission];
 
   await new Promise<void>((resolve) => {
-    Alert.alert(
-      cfg.title,
-      cfg.message,
-      [
+    showVoidDialog({
+      title: cfg.title,
+      body: cfg.message,
+      actions: [
         {
-          text: 'Not now',
-          style: 'cancel',
+          label: 'Not now',
+          tone: 'cancel',
           onPress: () => resolve(),
         },
         {
-          text: 'Go to Settings',
-          style: 'default',
+          label: 'Go to Settings',
+          tone: 'primary',
           onPress: async () => {
             try {
               await cfg.action();
@@ -211,8 +224,8 @@ export async function requestPermissionSingle(
           },
         },
       ],
-      { cancelable: true, onDismiss: () => resolve() }
-    );
+      onDismiss: () => resolve(),
+    });
   });
 }
 

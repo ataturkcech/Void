@@ -50,13 +50,13 @@ export function getAccessibilitySetupMessage(): string {
   }
 
   const parts = [
-    `1. Tap "Downloaded apps" (or "Installed apps / Yüklü uygulamalar").`,
+    `1. Tap "Downloaded apps" (or "Installed apps").`,
     `2. Select "${platformState.accessibilityServiceName}" and turn the switch ON.`,
   ];
 
   if (platformState.requiresRestrictedSettingsBypass) {
     parts.push(
-      "Note: If Android shows 'Restricted setting' ('Kısıtlanan ayar'), tap 'Open App Info' below, tap the top-right 3-dot menu, select 'Allow restricted settings', and then turn on the service."
+      'Note: If Android shows "Restricted setting", tap "Open App Info" below, tap the top-right 3-dot menu, select "Allow restricted settings", and then turn on the service.'
     );
   }
 

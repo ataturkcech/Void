@@ -76,6 +76,10 @@ export default function AppPickerScreen() {
       updatePermissionStatus('overlay', perms.overlay);
       updatePermissionStatus('accessibility', perms.accessibility);
       updatePermissionStatus('notifications', perms.notifications);
+      if (Platform.OS === 'android' && !perms.usageStats) {
+        setApps([]);
+        return;
+      }
       const installedApps = await getInstalledApps();
       setApps(installedApps);
     } catch (error) {
@@ -266,7 +270,12 @@ export default function AppPickerScreen() {
                 <AppPickerRow
                   app={item}
                   selected={isSelected}
-                  onPress={() => toggleApp(item.packageName)}
+                  locked={isSelected}
+                  onPress={() => {
+                    if (!isSelected) {
+                      toggleApp(item.packageName);
+                    }
+                  }}
                 />
               </GlassCard>
             );

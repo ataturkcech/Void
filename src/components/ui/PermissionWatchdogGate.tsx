@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Modal, View, Text, TouchableOpacity, StyleSheet, AppState, Platform } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, AppState, Platform } from 'react-native';
 import { Design } from '../../theme/design';
 import { useVoidStore } from '../../store/useVoidStore';
 import {
@@ -11,12 +11,15 @@ import {
 import {
   isIgnoringBatteryOptimizations,
   openOemAutostartSettings,
+  hasBackgroundPopupPermission,
+  openBackgroundPopupSettings,
 } from '../../services/nativeVoid';
 
 type MissingPerms = {
   accessibility: boolean;
   usageStats: boolean;
   overlay: boolean;
+  backgroundPopup: boolean;
   batteryOpt: boolean;
 };
 
@@ -34,16 +37,18 @@ export function PermissionWatchdogGate({ suppressed }: { suppressed?: boolean })
       return;
     }
     try {
-      const [perms, ignoringBattery] = await Promise.all([
+      const [perms, ignoringBattery, bgPopup] = await Promise.all([
         checkAllPermissions(),
         isIgnoringBatteryOptimizations(),
+        hasBackgroundPopupPermission(),
       ]);
-      const anyCriticalMissing = !perms.accessibility || !perms.usageStats || !perms.overlay;
+      const anyCriticalMissing = !perms.accessibility || !perms.usageStats || !perms.overlay || !bgPopup;
       if (anyCriticalMissing) {
         setMissing({
           accessibility: !perms.accessibility,
           usageStats: !perms.usageStats,
           overlay: !perms.overlay,
+          backgroundPopup: !bgPopup,
           batteryOpt: !ignoringBattery,
         });
       } else {
@@ -67,9 +72,8 @@ export function PermissionWatchdogGate({ suppressed }: { suppressed?: boolean })
   if (!missing) return null;
 
   return (
-    <Modal visible={true} transparent={false} animationType="fade" statusBarTranslucent>
-      <View style={styles.container}>
-        <Text style={styles.title}>Protection paused</Text>
+    <View style={[StyleSheet.absoluteFill, styles.container]}>
+      <Text style={styles.title}>Protection paused</Text>
         <Text style={styles.subtitle}>
           Required Android permissions were turned off or revoked. Restore them to keep Void active.
         </Text>
@@ -93,6 +97,12 @@ export function PermissionWatchdogGate({ suppressed }: { suppressed?: boolean })
               <Text style={styles.rowAction}>Enable</Text>
             </TouchableOpacity>
           )}
+          {missing.backgroundPopup && (
+            <TouchableOpacity style={styles.row} activeOpacity={0.8} onPress={() => void openBackgroundPopupSettings()}>
+              <Text style={styles.rowTitle}>Background Pop-up Windows</Text>
+              <Text style={styles.rowAction}>Enable</Text>
+            </TouchableOpacity>
+          )}
           {missing.batteryOpt && (
             <TouchableOpacity style={styles.row} activeOpacity={0.8} onPress={() => void openOemAutostartSettings()}>
               <Text style={styles.rowTitle}>Battery & Autostart</Text>
@@ -101,11 +111,10 @@ export function PermissionWatchdogGate({ suppressed }: { suppressed?: boolean })
           )}
         </View>
 
-        <TouchableOpacity style={styles.refreshBtn} activeOpacity={0.8} onPress={() => void refresh()}>
-          <Text style={styles.refreshText}>I've restored permissions</Text>
-        </TouchableOpacity>
-      </View>
-    </Modal>
+      <TouchableOpacity style={styles.refreshBtn} activeOpacity={0.8} onPress={() => void refresh()}>
+        <Text style={styles.refreshText}>I've restored permissions</Text>
+      </TouchableOpacity>
+    </View>
   );
 }
 
@@ -115,6 +124,8 @@ const styles = StyleSheet.create({
     backgroundColor: Design.colors.bg,
     paddingHorizontal: Design.spacing.lg,
     justifyContent: 'center',
+    zIndex: 1050,
+    elevation: 22,
   },
   title: {
     fontFamily: Design.fonts.bold,

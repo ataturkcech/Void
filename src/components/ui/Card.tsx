@@ -59,7 +59,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#161616',
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'rgba(242, 244, 248, 0.08)',
+    borderColor: 'rgba(242, 244, 248, 0.045)',
     overflow: 'hidden',
     position: 'relative',
     shadowColor: '#000000',
@@ -70,7 +70,7 @@ const styles = StyleSheet.create({
   },
   elevated: {
     backgroundColor: '#1E1E1E',
-    borderColor: 'rgba(242, 244, 248, 0.14)',
+    borderColor: 'rgba(242, 244, 248, 0.07)',
     ...Design.shadows.card,
   },
   glow: {},

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -7,7 +7,15 @@ import {
   Pressable,
   TouchableOpacity,
   StatusBar,
+  LayoutChangeEvent,
 } from 'react-native';
+import Animated, {
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
@@ -15,10 +23,105 @@ import { VoidChartCard, HourlyDataPoint, ChartSessionDot } from '../src/componen
 import { useVoidStore } from '../src/store/useVoidStore';
 import { formatDuration, getTodayString } from '../src/types/void';
 import { Design } from '../src/theme/design';
-import { requestAppLaunch } from '../src/services/detoxFlow';
-import { CircularTimePickerModal } from '../src/components/ui/CircularTimePickerModal';
+import {
+  analyzeAppWeakness,
+  applyRecommendedAction,
+} from '../src/services/weaknessAnalysisEngine';
+import { CalmSpreadView } from '../src/components/ui/CalmSpreadView';
 
 type PeriodType = 'today' | '7days' | 'all';
+
+const PERIOD_OPTIONS: { key: PeriodType; label: string }[] = [
+  { key: 'today', label: 'Today' },
+  { key: '7days', label: '7d' },
+  { key: 'all', label: 'All' },
+];
+
+const PILL_SPRING = {
+  damping: 18,
+  stiffness: 260,
+  mass: 0.7,
+};
+
+function SquishyPeriodPill({
+  period,
+  onChange,
+}: {
+  period: PeriodType;
+  onChange: (p: PeriodType) => void;
+}) {
+  const [layouts, setLayouts] = useState<Partial<Record<PeriodType, { x: number; width: number }>>>({});
+  const activeIndex = PERIOD_OPTIONS.findIndex((o) => o.key === period);
+  const animIndex = useSharedValue(activeIndex >= 0 ? activeIndex : 0);
+  const pillX = useSharedValue(0);
+  const pillWidth = useSharedValue(48);
+  const pressed = useSharedValue(0);
+  const hasMeasured = useSharedValue(0);
+
+  useEffect(() => {
+    const target = layouts[period];
+    if (!target) return;
+    if (hasMeasured.value === 0) {
+      hasMeasured.value = 1;
+      pillX.value = target.x;
+      pillWidth.value = target.width;
+      animIndex.value = activeIndex;
+      return;
+    }
+    pillX.value = withSpring(target.x, PILL_SPRING);
+    pillWidth.value = withSpring(target.width, PILL_SPRING);
+    animIndex.value = withSpring(activeIndex, PILL_SPRING);
+  }, [period, activeIndex, layouts, pillX, pillWidth, animIndex, hasMeasured]);
+
+  const handleLayout = (key: PeriodType) => (e: LayoutChangeEvent) => {
+    const { x, width } = e.nativeEvent.layout;
+    setLayouts((prev) => {
+      const existing = prev[key];
+      if (existing && existing.x === x && existing.width === width) return prev;
+      return { ...prev, [key]: { x, width } };
+    });
+  };
+
+  const pillAnimatedStyle = useAnimatedStyle(() => {
+    // Squish horizontally mid-flight or on press, matching Toggle physics
+    const frac = Math.abs(animIndex.value - Math.round(animIndex.value));
+    const midFlight = Math.sin(frac * 2 * Math.PI);
+    const stretch = Math.max(midFlight, pressed.value);
+    const extraWidth = interpolate(stretch, [0, 1], [0, 6]);
+    return {
+      transform: [{ translateX: pillX.value - extraWidth / 2 }],
+      width: pillWidth.value + extraWidth,
+      opacity: hasMeasured.value,
+    };
+  });
+
+  return (
+    <View style={styles.periodPill}>
+      <Animated.View style={[styles.periodSlidingBg, pillAnimatedStyle]} />
+      {PERIOD_OPTIONS.map((opt) => {
+        const isActive = period === opt.key;
+        return (
+          <Pressable
+            key={opt.key}
+            onLayout={handleLayout(opt.key)}
+            onPress={() => onChange(opt.key)}
+            onPressIn={() => {
+              pressed.value = withTiming(1, { duration: 100 });
+            }}
+            onPressOut={() => {
+              pressed.value = withSpring(0, PILL_SPRING);
+            }}
+            style={styles.periodOption}
+          >
+            <Text style={[styles.periodOptionText, isActive && styles.periodOptionTextActive]}>
+              {opt.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
 
 export default function AppStatsScreen() {
   const router = useRouter();
@@ -32,19 +135,31 @@ export default function AppStatsScreen() {
   const appName = params.appName || 'Application';
 
   const [period, setPeriod] = useState<PeriodType>('today');
-  const [showPassModal, setShowPassModal] = useState(false);
+  const [appliedHint, setAppliedHint] = useState(false);
 
   const statsByApp = useVoidStore((s) => s.statsByApp);
   const interventionEvents = useVoidStore((s) => s.interventionEvents ?? []);
   const dailyPassHistory = useVoidStore((s) => s.dailyPassHistory ?? []);
   const avgSessionMinutes = useVoidStore((s) => s.settings?.avgSessionMinutes ?? 15);
+  const breathingSeconds = useVoidStore((s) => s.settings?.breathingSeconds ?? 5);
+  const _perAppDurations = useVoidStore((s) => s.perAppDurations);
+  const _perAppAntiScroll = useVoidStore((s) => s.perAppAntiScroll);
+  const _perAppFocusSchedule = useVoidStore((s) => s.perAppFocusSchedule);
+  const _perAppSleepConfig = useVoidStore((s) => s.perAppSleepConfig);
   const getAppPassLimit = useVoidStore((s) => s.getAppPassLimit);
   const setAppPassLimit = useVoidStore((s) => s.setAppPassLimit);
-  const getDailyPassesRemaining = useVoidStore((s) => s.getDailyPassesRemaining);
+  const getAppDuration = useVoidStore((s) => s.getAppDuration);
+  const setAppDuration = useVoidStore((s) => s.setAppDuration);
+  const getAppAntiScroll = useVoidStore((s) => s.getAppAntiScroll);
+  const setAppAntiScroll = useVoidStore((s) => s.setAppAntiScroll);
+  const getAppFocusSchedule = useVoidStore((s) => s.getAppFocusSchedule);
+  const updateAppFocusSchedule = useVoidStore((s) => s.updateAppFocusSchedule);
+  const getAppSleepConfig = useVoidStore((s) => s.getAppSleepConfig);
+  const updateAppSleepConfig = useVoidStore((s) => s.updateAppSleepConfig);
+  const updateSettings = useVoidStore((s) => s.updateSettings);
 
   const appStats = statsByApp[packageName];
   const dailyLimit = getAppPassLimit(packageName);
-  const remainingPasses = getDailyPassesRemaining(packageName);
 
   // Statistics calculation for selected period
   const stats = useMemo(() => {
@@ -179,103 +294,111 @@ export default function AppStatsScreen() {
     }));
   }, [interventionEvents, packageName]);
 
-  const handleFirstIntervention = () => {
-    requestAppLaunch(packageName);
+  const currentDurationMinutes = getAppDuration(packageName);
+  const currentAntiScrollCount = getAppAntiScroll(packageName);
+  const currentFocusSchedule = getAppFocusSchedule(packageName);
+  const currentSleepConfig = getAppSleepConfig(packageName);
+
+  const weaknessAnalysis = useMemo(() => {
+    const now = Date.now();
+    const todayStart = new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate()).getTime();
+    const cutoff7d = now - 7 * 24 * 60 * 60 * 1000;
+    const periodCutoffMs = period === 'today' ? todayStart : period === '7days' ? cutoff7d : 0;
+
+    return analyzeAppWeakness({
+      packageName,
+      appName,
+      events: interventionEvents,
+      appStats,
+      currentPauseSeconds: breathingSeconds,
+      currentDurationMinutes,
+      currentPassLimit: dailyLimit,
+      currentAntiScrollCount,
+      currentFocusSchedule,
+      currentSleepConfig,
+      periodCutoffMs,
+    });
+  }, [
+    packageName,
+    appName,
+    interventionEvents,
+    appStats,
+    breathingSeconds,
+    currentDurationMinutes,
+    dailyLimit,
+    currentAntiScrollCount,
+    currentFocusSchedule,
+    currentSleepConfig,
+    period,
+    _perAppDurations,
+    _perAppAntiScroll,
+    _perAppFocusSchedule,
+    _perAppSleepConfig,
+  ]);
+
+  const handleApplyAnalysis = () => {
+    if (!weaknessAnalysis.action) return;
+    applyRecommendedAction(packageName, weaknessAnalysis.action, {
+      updateSettings,
+      updateAppFocusSchedule,
+      updateAppSleepConfig,
+      setAppDuration,
+      setAppAntiScroll,
+      setAppPassLimit,
+    });
+    setAppliedHint(true);
   };
 
   return (
     <View style={styles.rootContainer}>
       <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
 
-      <View style={[styles.container, { paddingTop: Math.max(insets.top, 24) }]}>
-        {/* Header: Back arrow, App Name, Period pill */}
-        <View style={styles.headerRow}>
-          <TouchableOpacity
-            style={styles.backButton}
-            activeOpacity={0.7}
-            onPress={() => router.back()}
-            hitSlop={12}
-            accessibilityRole="button"
-            accessibilityLabel="Back to App Info"
-          >
-            <Svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-              <Path
-                d="M19 12H5M5 12L12 19M5 12L12 5"
-                stroke="#FCFBFD"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </Svg>
-          </TouchableOpacity>
-
-          <View style={styles.headerTitleWrap}>
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              {appName}
-            </Text>
-          </View>
-
-          {/* Period selector pill */}
-          <View style={styles.periodPill}>
-            <Pressable
-              onPress={() => setPeriod('today')}
-              style={[
-                styles.periodOption,
-                period === 'today' && styles.periodOptionActive,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.periodOptionText,
-                  period === 'today' && styles.periodOptionTextActive,
-                ]}
-              >
-                Today
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setPeriod('7days')}
-              style={[
-                styles.periodOption,
-                period === '7days' && styles.periodOptionActive,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.periodOptionText,
-                  period === '7days' && styles.periodOptionTextActive,
-                ]}
-              >
-                7d
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setPeriod('all')}
-              style={[
-                styles.periodOption,
-                period === 'all' && styles.periodOptionActive,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.periodOptionText,
-                  period === 'all' && styles.periodOptionTextActive,
-                ]}
-              >
-                All
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-
+      <CalmSpreadView style={styles.container}>
         <ScrollView
           style={styles.scroll}
           contentContainerStyle={[
             styles.scrollContent,
-            { paddingBottom: insets.bottom + 48 },
+            { paddingTop: Math.max(insets.top, 24), paddingBottom: insets.bottom + 48 },
           ]}
           showsVerticalScrollIndicator={false}
         >
+          {/* Header: Back arrow, App Name, Period pill */}
+          <View style={styles.headerRow}>
+            <TouchableOpacity
+              style={styles.backButton}
+              activeOpacity={0.7}
+              onPress={() => {
+                if (router.canGoBack()) {
+                  router.back();
+                } else {
+                  router.replace('/(tabs)');
+                }
+              }}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel="Back to App Info"
+            >
+              <Svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                <Path
+                  d="M19 12H5M5 12L12 19M5 12L12 5"
+                  stroke="#FCFBFD"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
+            </TouchableOpacity>
+
+            <View style={styles.headerTitleWrap}>
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {appName}
+              </Text>
+            </View>
+
+            {/* Period selector pill (Toggle spring physics) */}
+            <SquishyPeriodPill period={period} onChange={setPeriod} />
+          </View>
+
           {/* 1. Openings Every Day Chart */}
           <View style={styles.chartWrapper}>
             <VoidChartCard
@@ -285,27 +408,25 @@ export default function AppStatsScreen() {
             />
           </View>
 
-          {/* 2. Action Pills: [First Intervention] and [Change pass limits] */}
-          <View style={styles.actionPillsRow}>
-            <TouchableOpacity
-              style={styles.actionPillButton}
-              activeOpacity={0.75}
-              onPress={handleFirstIntervention}
-              accessibilityRole="button"
-              accessibilityLabel="Test mindful intervention"
-            >
-              <Text style={styles.actionPillText}>First Intervention</Text>
-            </TouchableOpacity>
+          {/* 2. In-App Smart Analysis */}
+          <View style={styles.analysisCard}>
+            <Text style={styles.sectionTitle}>In-app analysis</Text>
+            <Text style={styles.analysisHeadline}>{weaknessAnalysis.headline}</Text>
+            <Text style={styles.analysisBody}>{weaknessAnalysis.diagnosis}</Text>
 
-            <TouchableOpacity
-              style={styles.actionPillButton}
-              activeOpacity={0.75}
-              onPress={() => setShowPassModal(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Change pass limits"
-            >
-              <Text style={styles.actionPillText}>Change pass limits</Text>
-            </TouchableOpacity>
+            {weaknessAnalysis.action && (
+              <TouchableOpacity
+                style={[styles.analysisApplyBtn, appliedHint && styles.analysisApplyBtnDone]}
+                activeOpacity={0.8}
+                onPress={handleApplyAnalysis}
+                accessibilityRole="button"
+                accessibilityLabel={weaknessAnalysis.action.label}
+              >
+                <Text style={[styles.analysisApplyText, appliedHint && styles.analysisApplyTextDone]}>
+                  {appliedHint ? 'Adjustment applied' : weaknessAnalysis.action.label}
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           {/* 3. Section: Opening Reasons */}
@@ -362,24 +483,7 @@ export default function AppStatsScreen() {
             </View>
           </View>
         </ScrollView>
-      </View>
-
-      {/* Pass Limit Modal */}
-      <CircularTimePickerModal
-        visible={showPassModal}
-        title="Pass limit"
-        unit="passes"
-        value={dailyLimit}
-        min={0}
-        max={30}
-        step={1}
-        presets={[3, 5, 6, 8, 10, 15]}
-        onClose={() => setShowPassModal(false)}
-        onSave={(newLimit) => {
-          setAppPassLimit(packageName, newLimit);
-          setShowPassModal(false);
-        }}
-      />
+      </CalmSpreadView>
     </View>
   );
 }
@@ -396,7 +500,6 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 20,
     paddingVertical: 12,
     gap: 12,
   },
@@ -406,7 +509,7 @@ const styles = StyleSheet.create({
     borderRadius: 19,
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
+    borderColor: 'rgba(255, 255, 255, 0.055)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -420,20 +523,27 @@ const styles = StyleSheet.create({
     letterSpacing: -0.4,
   },
   periodPill: {
+    position: 'relative',
     flexDirection: 'row',
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
     borderRadius: 20,
     padding: 3,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
+    borderColor: 'rgba(255, 255, 255, 0.055)',
+  },
+  periodSlidingBg: {
+    position: 'absolute',
+    top: 3,
+    bottom: 3,
+    left: 0,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
   },
   periodOption: {
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 16,
-  },
-  periodOptionActive: {
-    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+    zIndex: 1,
   },
   periodOptionText: {
     fontFamily: Design.fonts.medium,
@@ -449,41 +559,53 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: 20,
-    gap: 16,
-    paddingTop: 8,
+    gap: 22,
   },
   chartWrapper: {
     marginHorizontal: -4,
   },
-  actionPillsRow: {
-    flexDirection: 'row',
-    gap: 12,
+  analysisCard: {
+    paddingHorizontal: 2,
+    paddingVertical: 4,
+    gap: 10,
   },
-  actionPillButton: {
-    flex: 1,
-    paddingVertical: 13,
+  analysisHeadline: {
+    fontFamily: Design.fonts.semibold,
+    fontSize: 15,
+    color: '#FCFBFD',
+    letterSpacing: -0.2,
+  },
+  analysisBody: {
+    fontFamily: Design.fonts.regular,
+    fontSize: 13.5,
+    color: '#A6A1A1',
+    lineHeight: 19,
+  },
+  analysisApplyBtn: {
+    marginTop: 4,
+    paddingVertical: 11,
     paddingHorizontal: 16,
-    borderRadius: 22,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
+    borderRadius: 14,
+    backgroundColor: '#FCFBFD',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  actionPillButtonPressed: {
-    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+  analysisApplyBtnDone: {
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
   },
-  actionPillText: {
+  analysisApplyText: {
     fontFamily: Design.fonts.semibold,
-    fontSize: 14,
+    fontSize: 13.5,
+    color: '#080707',
+  },
+  analysisApplyTextDone: {
     color: '#FCFBFD',
   },
   sectionCard: {
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: 22,
-    padding: 18,
+    paddingHorizontal: 2,
+    paddingVertical: 4,
     gap: 14,
   },
   sectionTitle: {

@@ -30,8 +30,6 @@ export default function AppsScreen() {
   const permissions = useVoidStore((s) => s.permissions);
   const updatePermissionStatus = useVoidStore((s) => s.updatePermissionStatus);
   const toggleApp = useVoidStore((s) => s.toggleApp);
-  const clearAllApps = useVoidStore((s) => s.clearAllApps);
-  const selectCategoryPreset = useVoidStore((s) => s.selectCategoryPreset);
 
   const topInset = Math.max(
     insets.top,
@@ -48,6 +46,10 @@ export default function AppsScreen() {
       updatePermissionStatus('overlay', perms.overlay);
       updatePermissionStatus('accessibility', perms.accessibility);
       updatePermissionStatus('notifications', perms.notifications);
+      if (Platform.OS === 'android' && !perms.usageStats) {
+        setApps([]);
+        return;
+      }
       const installedApps = await getInstalledApps();
       setApps(installedApps);
     } catch (error) {
@@ -96,13 +98,6 @@ export default function AppsScreen() {
       return acc;
     }, {});
   }, [apps]);
-
-  const handleSelectCategoryPreset = (cat: AppCategory) => {
-    const categoryApps = apps.filter((a) => getAppCategory(a) === cat);
-    if (categoryApps.length > 0) {
-      selectCategoryPreset(cat, categoryApps.map((a) => a.packageName));
-    }
-  };
 
   const listHeader = (
     <>
@@ -155,41 +150,6 @@ export default function AppsScreen() {
           })}
         </ScrollView>
       </View>
-
-      <View style={styles.presetsRow}>
-        <Text style={styles.presetsTitle}>Quick select</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          {(['social', 'games', 'entertainment'] as AppCategory[]).map((cat) => {
-            const meta = APP_CATEGORY_META[cat];
-            return (
-              <TouchableOpacity
-                key={cat}
-                onPress={() => handleSelectCategoryPreset(cat)}
-                activeOpacity={0.7}
-                style={[
-                  styles.presetChip,
-                  { backgroundColor: `${meta.color}15`, borderColor: `${meta.color}35` },
-                ]}
-              >
-                <Text style={[styles.presetText, { color: meta.color }]}>
-                  All {meta.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-          {selectedAppIds.length > 0 && (
-            <TouchableOpacity
-              onPress={() => clearAllApps()}
-              activeOpacity={0.7}
-              style={[styles.presetChip, styles.presetDanger]}
-            >
-              <Text style={[styles.presetText, { color: Design.colors.danger }]}>
-                Clear
-              </Text>
-            </TouchableOpacity>
-          )}
-        </ScrollView>
-      </View>
     </>
   );
 
@@ -203,13 +163,17 @@ export default function AppsScreen() {
           const isSelected = selectedAppIds.includes(item.packageName);
 
           return (
-            <GlassCard padded={false} style={styles.rowCard}>
-              <AppPickerRow
-                app={item}
-                selected={isSelected}
-                onPress={() => toggleApp(item.packageName)}
-              />
-            </GlassCard>
+            <AppPickerRow
+              app={item}
+              selected={isSelected}
+              locked={isSelected}
+              variant="home"
+              onPress={() => {
+                if (!isSelected) {
+                  toggleApp(item.packageName);
+                }
+              }}
+            />
           );
         }}
         ListHeaderComponent={listHeader}
@@ -383,43 +347,8 @@ const styles = StyleSheet.create({
     backgroundColor: `${Design.colors.accent}25`,
     color: Design.colors.accent,
   },
-  presetsRow: {
-    gap: Design.spacing.sm,
-    marginBottom: Design.spacing.md,
-  },
-  presetsTitle: {
-    color: Design.colors.textMuted,
-    fontFamily: Design.fonts.medium,
-    fontSize: 12,
-    marginBottom: 6,
-    textTransform: 'uppercase',
-    letterSpacing: 0.3,
-  },
-  presetChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: Design.radius.pill,
-    borderWidth: 1,
-    marginRight: 8,
-  },
-  presetDanger: {
-    backgroundColor: `${Design.colors.danger}10`,
-    borderColor: `${Design.colors.danger}25`,
-  },
-  presetText: {
-    fontFamily: Design.fonts.semibold,
-    fontSize: 12,
-  },
-  rowCard: {
-    marginHorizontal: 0,
-    borderRadius: 16,
-    overflow: 'hidden',
-  },
   listGap: {
-    height: 10,
+    height: 8,
   },
   loading: {
     paddingVertical: 40,

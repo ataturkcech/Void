@@ -1,10 +1,18 @@
 import { router } from 'expo-router';
 import { Platform } from 'react-native';
 import { useVoidStore } from '../store/useVoidStore';
-import { handleBypassAction, handleExitToHome, clearPassExpiredFlag, enableAntiScroll } from './nativeVoid';
+import {
+  handleBypassAction,
+  handleBypassActionWithAntiScrollSnooze,
+  handleExitToHome,
+  clearPassExpiredFlag,
+  enableAntiScroll,
+} from './nativeVoid';
 import { openExternalApp } from './appLauncher';
 import { clearDetoxDedupe } from './appShield';
 import { isAppMatchingSelected } from './installedApps';
+import { getOpeningReasonRule } from '../types/void';
+import { startIOSAntiScrollCountdown, stopIOSAntiScrollCountdown } from './iosAntiScrollCountdown';
 
 function prettifyAppName(appId: string): string {
   if (!appId) return 'app';
@@ -51,6 +59,9 @@ export function handleDetoxClose(appId: string) {
     } catch {}
   }
   if (Platform.OS === 'ios') {
+    if (appId) {
+      void stopIOSAntiScrollCountdown(appId);
+    }
     try {
       router.replace('/(tabs)');
     } catch {}
@@ -59,7 +70,11 @@ export function handleDetoxClose(appId: string) {
   }
 }
 
-export async function handleDetoxPass(appId: string, reason?: string): Promise<boolean> {
+export async function handleDetoxPass(
+  appId: string,
+  reason?: string,
+  overrideDurationMinutes?: number,
+): Promise<boolean> {
   const store = useVoidStore.getState();
 
   const strictMode = store.isStrictModeActive(appId);
@@ -67,18 +82,79 @@ export async function handleDetoxPass(appId: string, reason?: string): Promise<b
     return false;
   }
 
-  const isMessageSomeone = (reason || '').trim().toLowerCase().includes('message');
-  const durationMinutes = isMessageSomeone ? 1 : (typeof store.getAppDuration === 'function' ? store.getAppDuration(appId) : store.settings.passDurationMinutes);
+  const hasOverrideDuration =
+    typeof overrideDurationMinutes === 'number' &&
+    Number.isFinite(overrideDurationMinutes) &&
+    overrideDurationMinutes > 0;
+  const reasonRule = getOpeningReasonRule(reason, store.settings.openingReasonRules);
+  const isNonBlockingReason = !hasOverrideDuration && reasonRule.mode === 'non_blocking';
+  const isMessageSomeone =
+    !isNonBlockingReason && (reason || '').trim().toLowerCase().includes('message');
+  const durationMinutes = hasOverrideDuration
+    ? overrideDurationMinutes
+    : isMessageSomeone
+    ? 1
+    : (typeof store.getAppDuration === 'function' ? store.getAppDuration(appId) : store.settings.passDurationMinutes);
+
+  if (isNonBlockingReason) {
+    if (reasonRule.consumePass === true) {
+      const success = store.recordPassed(appId);
+      if (!success) {
+        return false;
+      }
+    }
+
+    store.clearInterceptedApp();
+    clearDetoxDedupe();
+    if (appId) await clearPassExpiredFlag(appId);
+
+    if (Platform.OS === 'ios') {
+      try {
+        if (store.settings.antiScrollEnabled !== false) {
+          await startIOSAntiScrollCountdown(
+            appId,
+            prettifyAppName(appId),
+            durationMinutes,
+            reason,
+            reasonRule.consumePass !== true,
+          );
+        }
+        await openExternalApp(appId);
+        router.replace('/(tabs)');
+      } catch (e) {
+        console.error('iOS app launch failed:', e);
+      }
+    } else {
+      try {
+        await handleBypassAction(appId, durationMinutes, reason, {
+          nonBlocking: true,
+          extendMinutes: reasonRule.extendMinutes,
+        });
+      } catch (e) {
+        console.error('Non-blocking bypass action failed:', e);
+      }
+    }
+    return true;
+  }
 
   if (isMessageSomeone) {
     // 'Message someone': does NOT consume a pass!
     // Start temporary 1-minute intentional session without deducting daily pass
     store.clearInterceptedApp();
     clearDetoxDedupe();
-    if (appId) void clearPassExpiredFlag(appId);
+    if (appId) await clearPassExpiredFlag(appId);
 
     if (Platform.OS === 'ios') {
       try {
+        if (store.settings.antiScrollEnabled !== false) {
+          await startIOSAntiScrollCountdown(
+            appId,
+            prettifyAppName(appId),
+            durationMinutes,
+            reason,
+            true,
+          );
+        }
         await openExternalApp(appId);
         router.replace('/(tabs)');
       } catch (e) {
@@ -106,6 +182,15 @@ export async function handleDetoxPass(appId: string, reason?: string): Promise<b
 
   if (Platform.OS === 'ios') {
     try {
+      if (store.settings.antiScrollEnabled !== false) {
+        await startIOSAntiScrollCountdown(
+          appId,
+          prettifyAppName(appId),
+          durationMinutes,
+          reason,
+          false,
+        );
+      }
       await openExternalApp(appId);
       router.replace('/(tabs)');
     } catch (e) {
@@ -113,8 +198,13 @@ export async function handleDetoxPass(appId: string, reason?: string): Promise<b
     }
   } else {
     try {
-      await handleBypassAction(appId, durationMinutes, reason);
-      await enableAntiScroll(appId);
+      if (hasOverrideDuration) {
+        // User explicitly selected time on pass-expired screen: snooze anti-scroll for that duration
+        await handleBypassActionWithAntiScrollSnooze(appId, durationMinutes);
+      } else {
+        await handleBypassAction(appId, durationMinutes, reason);
+        await enableAntiScroll(appId);
+      }
     } catch (e) {
       console.error('Bypass action failed:', e);
     }

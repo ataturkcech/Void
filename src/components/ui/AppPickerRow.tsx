@@ -20,13 +20,18 @@ type AppPickerRowProps = {
   app: InstalledApp;
   selected: boolean;
   onPress: () => void;
+  locked?: boolean;
+  variant?: 'default' | 'home';
 };
 
 export const AppPickerRow = memo(function AppPickerRow({
   app,
   selected,
   onPress,
+  locked = false,
+  variant = 'default',
 }: AppPickerRowProps) {
+  const isHomeVariant = variant === 'home';
   const category = getAppCategory(app);
   const meta = APP_CATEGORY_META[category] ?? APP_CATEGORY_META.other;
   const [resolvedIcon, setResolvedIcon] = useState<string | null>(app.icon || null);
@@ -54,25 +59,53 @@ export const AppPickerRow = memo(function AppPickerRow({
 
   return (
     <TouchableOpacity
-      onPress={onPress}
-      activeOpacity={0.75}
-      style={[styles.row, selected && styles.rowSelected]}
+      onPress={locked ? undefined : onPress}
+      disabled={locked}
+      activeOpacity={locked ? 1 : 0.75}
+      style={[
+        styles.row,
+        isHomeVariant ? styles.rowHome : selected && styles.rowSelected,
+      ]}
+      accessibilityRole="button"
+      accessibilityState={{ selected, disabled: locked }}
     >
-      <View style={styles.iconContainer}>
+      <View style={[styles.iconContainer, isHomeVariant && styles.iconContainerHome]}>
         {hasIcon ? (
-          <AppIcon icon={resolvedIcon!} />
+          <Image
+            source={getAppIconSource(resolvedIcon!)}
+            style={isHomeVariant ? styles.appIconHome : styles.appIcon}
+            resizeMode="cover"
+            fadeDuration={0}
+          />
         ) : (
-          <View style={[styles.fallbackIconWrap, { backgroundColor: `${meta.color}14` }]}>
-            <Text style={[styles.fallbackLetter, { color: meta.color }]}>
+          <View
+            style={[
+              styles.fallbackIconWrap,
+              isHomeVariant ? styles.fallbackIconWrapHome : { backgroundColor: `${meta.color}14` },
+            ]}
+          >
+            <Text
+              style={[
+                styles.fallbackLetter,
+                isHomeVariant ? styles.fallbackLetterHome : { color: meta.color },
+              ]}
+            >
               {app.appName.charAt(0).toUpperCase()}
             </Text>
           </View>
         )}
       </View>
-      <View style={styles.info}>
-        <Text style={styles.appName} numberOfLines={2}>{app.appName}</Text>
+      <View style={[styles.info, isHomeVariant && styles.infoHome]}>
+        <Text
+          style={[styles.appName, isHomeVariant && styles.appNameHome]}
+          numberOfLines={isHomeVariant ? 1 : 2}
+        >
+          {app.appName}
+        </Text>
         <View style={styles.metaRow}>
-          <Text style={styles.categoryLabel}>{meta.label}</Text>
+          <Text style={[styles.categoryLabel, isHomeVariant && styles.categoryLabelHome]}>
+            {selected && locked ? `${meta.label} · Protected` : meta.label}
+          </Text>
         </View>
       </View>
       <View
@@ -105,6 +138,15 @@ const styles = StyleSheet.create({
   rowSelected: {
     backgroundColor: 'rgba(255,255,255,0.04)',
   },
+  rowHome: {
+    height: 66,
+    paddingVertical: 0,
+    paddingHorizontal: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.045)',
+  },
   iconContainer: {
     width: 44,
     height: 44,
@@ -114,10 +156,20 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     overflow: 'hidden',
   },
+  iconContainerHome: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+  },
   appIcon: {
     width: 44,
     height: 44,
     borderRadius: 12,
+  },
+  appIconHome: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
   },
   fallbackIconWrap: {
     width: 44,
@@ -126,20 +178,43 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  fallbackIconWrapHome: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.055)',
+  },
   fallbackLetter: {
     fontSize: 18,
     fontWeight: '700',
+  },
+  fallbackLetterHome: {
+    fontFamily: Design.fonts.semibold,
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#FCFBFD',
   },
   info: {
     flex: 1,
     gap: 3,
     minWidth: 0,
   },
+  infoHome: {
+    gap: 2,
+  },
   appName: {
     color: Design.colors.text,
     fontFamily: Design.fonts.semibold,
     fontSize: 16,
     letterSpacing: -0.1,
+  },
+  appNameHome: {
+    fontFamily: Design.fonts.medium,
+    fontSize: 15,
+    color: '#FCFBFD',
+    letterSpacing: -0.2,
   },
   metaRow: {
     flexDirection: 'row',
@@ -150,6 +225,11 @@ const styles = StyleSheet.create({
     color: Design.colors.textMuted,
     fontFamily: Design.fonts.medium,
     fontSize: 13,
+  },
+  categoryLabelHome: {
+    fontFamily: Design.fonts.regular,
+    fontSize: 12.5,
+    color: '#A6A1A1',
   },
   dot: {
     color: Design.colors.textSubtle,

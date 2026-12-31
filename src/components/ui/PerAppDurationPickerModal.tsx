@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  Modal,
   Pressable,
   FlatList,
   TextInput,
@@ -11,25 +10,16 @@ import {
   Image,
   Vibration,
 } from 'react-native';
-import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withTiming,
-  Easing,
-  cancelAnimation,
-} from 'react-native-reanimated';
 import { Design } from '../../theme/design';
 import { CircularTimePickerModal } from './CircularTimePickerModal';
 import { MorphText } from './MorphText';
+import { VoidBottomSheet } from './VoidBottomSheet';
 import { getInstalledApps, prettifyFallbackName } from '../../services/installedApps';
 import {
   InstalledApp,
   getAppIconSource,
 } from '../../types/void';
 import { useVoidStore } from '../../store/useVoidStore';
-
-const INITIAL_OFFSET = 600;
-const EASY_EASE = Easing.bezier(0.25, 0.1, 0.25, 1.0);
 
 type PerAppDurationPickerModalProps = {
   visible: boolean;
@@ -54,38 +44,6 @@ export function PerAppDurationPickerModal({
   const defaultDuration = useVoidStore((s) => s.settings.passDurationMinutes);
   const setAppDuration = useVoidStore((s) => s.setAppDuration);
   const hapticFeedback = useVoidStore((s) => s.settings.hapticFeedback);
-
-  const backdropOpacity = useSharedValue(0);
-  const sheetTranslateY = useSharedValue(INITIAL_OFFSET);
-  const prevVisibleRef = useRef(false);
-
-  useEffect(() => {
-    if (visible && !prevVisibleRef.current) {
-      backdropOpacity.value = 0;
-      sheetTranslateY.value = INITIAL_OFFSET;
-      backdropOpacity.value = withTiming(1, { duration: 240, easing: EASY_EASE });
-      sheetTranslateY.value = withTiming(0, { duration: 280, easing: EASY_EASE });
-    }
-    prevVisibleRef.current = visible;
-  }, [visible, backdropOpacity, sheetTranslateY]);
-
-  const handleDismiss = useCallback(() => {
-    cancelAnimation(backdropOpacity);
-    cancelAnimation(sheetTranslateY);
-    backdropOpacity.value = withTiming(0, { duration: 180, easing: EASY_EASE });
-    sheetTranslateY.value = withTiming(INITIAL_OFFSET, { duration: 200, easing: EASY_EASE });
-    setTimeout(() => {
-      onClose();
-    }, 190);
-  }, [backdropOpacity, sheetTranslateY, onClose]);
-
-  const backdropStyle = useAnimatedStyle(() => ({
-    opacity: backdropOpacity.value,
-  }));
-
-  const sheetStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: sheetTranslateY.value }],
-  }));
 
   useEffect(() => {
     if (!visible) return;
@@ -145,170 +103,143 @@ export function PerAppDurationPickerModal({
     );
   }, [selectedAppIds, appMap, perAppDurations, defaultDuration, search]);
 
-  if (!visible) return null;
-
   return (
-    <Modal visible={visible} transparent animationType="none" onRequestClose={handleDismiss}>
-      <View style={styles.overlay}>
-        <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, backdropStyle]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={handleDismiss} />
-        </Animated.View>
-
-        <Animated.View style={[styles.sheet, sheetStyle]}>
-          <View style={styles.dragHandleContainer}>
-            <View style={styles.dragHandle} />
-          </View>
-
-          <View style={styles.header}>
-            <View style={styles.headerTitleWrap}>
-              <Text style={styles.title}>Session duration</Text>
-              <Text style={styles.subtitle}>
-                Custom durations per protected app (default: {defaultDuration} min)
-              </Text>
-            </View>
-            <Pressable
-              style={styles.closeBtn}
-              onPress={handleDismiss}
-              hitSlop={12}
-              accessibilityRole="button"
-              accessibilityLabel="Close"
-            >
-              <Text style={styles.closeBtnText}>✕</Text>
-            </Pressable>
-          </View>
-
-          {/* Search bar */}
-          <View style={styles.searchBar}>
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Search protected apps..."
-              placeholderTextColor="#A6A1A1"
-              value={search}
-              onChangeText={setSearch}
-              clearButtonMode="while-editing"
-            />
-          </View>
-
-          {/* App list */}
-          <FlatList
-            data={protectedAppsData}
-            keyExtractor={(item) => item.packageName}
-            contentContainerStyle={styles.listContent}
-            showsVerticalScrollIndicator={false}
-            renderItem={({ item }) => {
-              const iconSource = item.icon ? getAppIconSource(item.icon) : undefined;
-              return (
+    <VoidBottomSheet
+      visible={visible}
+      onClose={onClose}
+      maxHeightRatio={0.8}
+      overlay={
+        editingApp ? (
+          <CircularTimePickerModal
+            visible={!!editingApp}
+            title={`${editingApp.appName} duration`}
+            unit="minutes"
+            value={editingApp.currentDuration}
+            min={1}
+            max={60}
+            step={1}
+            presets={[5, 10, 15, 20, 30, 45, 60]}
+            useModal={false}
+            onClose={() => setEditingApp(null)}
+            onSave={(newVal) => {
+              setAppDuration(editingApp.packageName, newVal);
+              setEditingApp(null);
+            }}
+          />
+        ) : null
+      }
+    >
+      {({ dismiss, dragHandlers }) => {
+        const handleDismiss = () => dismiss();
+        return (
+          <>
+            <View {...dragHandlers}>
+              <View style={styles.header}>
+                <View style={styles.headerTitleWrap}>
+                  <Text style={styles.title}>Session duration</Text>
+                  <Text style={styles.subtitle}>
+                    Custom durations per protected app (default: {defaultDuration} min)
+                  </Text>
+                </View>
                 <Pressable
-                  style={({ pressed }) => [styles.appRow, pressed && styles.appRowPressed]}
-                  onPress={() => {
-                    triggerHaptic();
-                    setEditingApp({
-                      packageName: item.packageName,
-                      appName: item.appName,
-                      currentDuration: item.duration,
-                    });
-                  }}
+                  style={styles.closeBtn}
+                  onPress={handleDismiss}
+                  hitSlop={12}
                   accessibilityRole="button"
+                  accessibilityLabel="Close"
                 >
-                  <View style={styles.iconContainer}>
-                    {iconSource ? (
-                      <Image source={iconSource} style={styles.appIcon} fadeDuration={0} />
-                    ) : (
-                      <View style={styles.fallbackIcon}>
-                        <Text style={styles.fallbackLetter}>
-                          {item.appName.charAt(0).toUpperCase()}
-                        </Text>
-                      </View>
-                    )}
-                  </View>
+                  <Text style={styles.closeBtnText}>✕</Text>
+                </Pressable>
+              </View>
+            </View>
 
-                  <View style={styles.appInfo}>
-                    <Text style={styles.appName} numberOfLines={1}>
-                      {item.appName}
-                    </Text>
-                    <Text style={styles.appStatus}>
-                      {item.isCustom ? 'Custom' : 'Default'}
-                    </Text>
-                  </View>
+            {/* Search bar */}
+            <View style={styles.searchBar}>
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Search protected apps..."
+                placeholderTextColor="#A6A1A1"
+                value={search}
+                onChangeText={setSearch}
+                clearButtonMode="while-editing"
+              />
+            </View>
 
-                  <View style={styles.badgeWrap}>
-                    <View style={[styles.badge, item.isCustom && styles.badgeCustom]}>
-                      <Text style={[styles.badgeText, item.isCustom && styles.badgeTextCustom]}>
-                        {item.duration} min
+            {/* App list */}
+            <FlatList
+              data={protectedAppsData}
+              keyExtractor={(item) => item.packageName}
+              contentContainerStyle={styles.listContent}
+              showsVerticalScrollIndicator={false}
+              renderItem={({ item }) => {
+                const iconSource = item.icon ? getAppIconSource(item.icon) : undefined;
+                return (
+                  <Pressable
+                    style={({ pressed }) => [styles.appRow, pressed && styles.appRowPressed]}
+                    onPress={() => {
+                      triggerHaptic();
+                      setEditingApp({
+                        packageName: item.packageName,
+                        appName: item.appName,
+                        currentDuration: item.duration,
+                      });
+                    }}
+                    accessibilityRole="button"
+                  >
+                    <View style={styles.iconContainer}>
+                      {iconSource ? (
+                        <Image source={iconSource} style={styles.appIcon} fadeDuration={0} />
+                      ) : (
+                        <View style={styles.fallbackIcon}>
+                          <Text style={styles.fallbackLetter}>
+                            {item.appName.charAt(0).toUpperCase()}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+
+                    <View style={styles.appInfo}>
+                      <Text style={styles.appName} numberOfLines={1}>
+                        {item.appName}
+                      </Text>
+                      <Text style={styles.appStatus}>
+                        {item.isCustom ? 'Custom' : 'Default'}
                       </Text>
                     </View>
-                    <Text style={styles.chevron}>›</Text>
-                  </View>
-                </Pressable>
-              );
-            }}
-            ListEmptyComponent={
-              <View style={styles.emptyContainer}>
-                {loading ? (
-                  <MorphText text="Loading apps" loadingDots style={styles.emptyText} />
-                ) : (
-                  <Text style={styles.emptyText}>
-                    {selectedAppIds.length === 0
-                      ? 'No apps currently protected.'
-                      : 'No matching apps found.'}
-                  </Text>
-                )}
-              </View>
-            }
-          />
-        </Animated.View>
-      </View>
 
-      {/* Editing Dialog for duration */}
-      {editingApp && (
-        <CircularTimePickerModal
-          visible={!!editingApp}
-          title={`${editingApp.appName} duration`}
-          unit="minutes"
-          value={editingApp.currentDuration}
-          min={1}
-          max={60}
-          step={1}
-          presets={[5, 10, 15, 20, 30, 45, 60]}
-          useModal={false}
-          onClose={() => setEditingApp(null)}
-          onSave={(newVal) => {
-            setAppDuration(editingApp.packageName, newVal);
-            setEditingApp(null);
-          }}
-        />
-      )}
-    </Modal>
+                    <View style={styles.badgeWrap}>
+                      <View style={[styles.badge, item.isCustom && styles.badgeCustom]}>
+                        <Text style={[styles.badgeText, item.isCustom && styles.badgeTextCustom]}>
+                          {item.duration} min
+                        </Text>
+                      </View>
+                      <Text style={styles.chevron}>›</Text>
+                    </View>
+                  </Pressable>
+                );
+              }}
+              ListEmptyComponent={
+                <View style={styles.emptyContainer}>
+                  {loading ? (
+                    <MorphText text="Loading apps" loadingDots style={styles.emptyText} />
+                  ) : (
+                    <Text style={styles.emptyText}>
+                      {selectedAppIds.length === 0
+                        ? 'No apps currently protected.'
+                        : 'No matching apps found.'}
+                    </Text>
+                  )}
+                </View>
+              }
+            />
+          </>
+        );
+      }}
+    </VoidBottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
-  },
-  sheet: {
-    backgroundColor: '#161616',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    borderTopWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
-    maxHeight: '80%',
-    paddingBottom: Platform.OS === 'ios' ? 34 : 20,
-  },
-  dragHandleContainer: {
-    alignItems: 'center',
-    paddingVertical: 10,
-  },
-  dragHandle: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
-  },
   header: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -343,7 +274,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.06)',
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: 'rgba(255, 255, 255, 0.045)',
     paddingHorizontal: 14,
     paddingVertical: Platform.OS === 'ios' ? 10 : 6,
   },
@@ -365,7 +296,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.04)',
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.06)',
+    borderColor: 'rgba(255, 255, 255, 0.04)',
   },
   appRowPressed: {
     backgroundColor: 'rgba(255, 255, 255, 0.08)',

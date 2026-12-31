@@ -12,6 +12,7 @@ import {
   getPassesUsedToday,
   getTodayString,
   isWithinFocusSchedule,
+  isWithinWorkSchedule,
   isWithinSleepSchedule,
   isFocusScheduleActiveForApp,
   isDayStreakSuccessful,
@@ -23,6 +24,7 @@ import {
   type Achievement,
   type DailyPassUsage,
   type FocusSchedule,
+  type PerAppScheduleConfig,
   type VoidSettings,
   type StreakData,
 } from '../types/void';
@@ -83,6 +85,8 @@ type VoidStore = {
   perAppStrictMode: Record<string, boolean>;
   perAppAlternatives: Record<string, boolean>;
   perAppSleepSchedule: Record<string, boolean>;
+  perAppFocusSchedule: Record<string, PerAppScheduleConfig>;
+  perAppSleepConfig: Record<string, PerAppScheduleConfig>;
 
   setHydrated: (value: boolean) => void;
   toggleApp: (appId: string) => void;
@@ -101,6 +105,23 @@ type VoidStore = {
   getAppAlternatives: (appId: string) => boolean;
   setAppSleepSchedule: (appId: string, enabled: boolean) => void;
   getAppSleepSchedule: (appId: string) => boolean;
+  getAppFocusSchedule: (appId: string) => {
+    enabled: boolean;
+    startHour: number;
+    startMinute: number;
+    endHour: number;
+    endMinute: number;
+    days: number[];
+  };
+  updateAppFocusSchedule: (appId: string, patch: Partial<PerAppScheduleConfig>) => void;
+  getAppSleepConfig: (appId: string) => {
+    enabled: boolean;
+    startHour: number;
+    startMinute: number;
+    endHour: number;
+    endMinute: number;
+  };
+  updateAppSleepConfig: (appId: string, patch: Partial<PerAppScheduleConfig>) => void;
   updateSettings: (patch: Partial<VoidSettings>) => void;
   updateFocusSchedule: (patch: Partial<FocusSchedule>) => void;
   toggleFocusScheduleApp: (appId: string) => void;
@@ -167,6 +188,8 @@ export const useVoidStore = create<VoidStore>()(
       perAppStrictMode: {},
       perAppAlternatives: {},
       perAppSleepSchedule: {},
+      perAppFocusSchedule: {},
+      perAppSleepConfig: {},
       hydrated: false,
       interceptedApp: null,
       permissions: { usageStats: false, overlay: false, accessibility: false, notifications: false },
@@ -271,8 +294,8 @@ export const useVoidStore = create<VoidStore>()(
                 enabled: !!s.settings?.antiScrollEnabled,
                 maxScrollCount: s.settings?.antiScrollMaxCount,
                 defaultIntention: s.settings?.antiScrollDefaultIntention,
-                sessionDurationEnabled: s.settings?.sessionDurationEnabled !== false,
-                dailyPassLimitEnabled: s.settings?.dailyPassLimitEnabled !== false,
+                sessionDurationEnabled: s.settings?.sessionDurationEnabled === true,
+                dailyPassLimitEnabled: s.settings?.dailyPassLimitEnabled === true,
                 dmPassesPerHour: s.settings?.dmPassesPerHour ?? 6,
                 perAppMaxScrolls: nextPerApp,
               });
@@ -338,10 +361,97 @@ export const useVoidStore = create<VoidStore>()(
 
       getAppSleepSchedule: (appId) => {
         const state = get();
+        if (appId && typeof state.perAppSleepConfig?.[appId]?.enabled === 'boolean') {
+          return state.perAppSleepConfig[appId].enabled!;
+        }
         if (appId && typeof state.perAppSleepSchedule?.[appId] === 'boolean') {
           return state.perAppSleepSchedule[appId];
         }
         return state.focusSchedule?.sleepEnabled ?? false;
+      },
+
+      getAppFocusSchedule: (appId) => {
+        const state = get();
+        const global = state.focusSchedule ?? DEFAULT_SCHEDULE;
+        const override = appId ? state.perAppFocusSchedule?.[appId] : undefined;
+        const enabled =
+          typeof override?.enabled === 'boolean'
+            ? override.enabled
+            : (global.appIds ?? []).includes(appId);
+        return {
+          enabled,
+          startHour: override?.startHour ?? global.startHour ?? 9,
+          startMinute: override?.startMinute ?? global.startMinute ?? 0,
+          endHour: override?.endHour ?? global.endHour ?? 17,
+          endMinute: override?.endMinute ?? global.endMinute ?? 0,
+          days: Array.isArray(override?.days) && override.days.length > 0
+            ? override.days
+            : (Array.isArray(global.days) && global.days.length > 0 ? global.days : [1, 2, 3, 4, 5]),
+        };
+      },
+
+      updateAppFocusSchedule: (appId, patch) => {
+        if (!appId) return;
+        set((s) => {
+          const prev = s.perAppFocusSchedule?.[appId] ?? {};
+          const nextOverride = { ...prev, ...patch };
+          let nextFocusSchedule = s.focusSchedule;
+          if (typeof patch.enabled === 'boolean') {
+            const currentIds = s.focusSchedule.appIds ?? [];
+            const nextIds = patch.enabled
+              ? (currentIds.includes(appId) ? currentIds : [...currentIds, appId])
+              : currentIds.filter((id) => id !== appId);
+            nextFocusSchedule = { ...s.focusSchedule, appIds: nextIds };
+          }
+          return {
+            perAppFocusSchedule: {
+              ...(s.perAppFocusSchedule || {}),
+              [appId]: nextOverride,
+            },
+            focusSchedule: nextFocusSchedule,
+          };
+        });
+      },
+
+      getAppSleepConfig: (appId) => {
+        const state = get();
+        const global = state.focusSchedule ?? DEFAULT_SCHEDULE;
+        const override = appId ? state.perAppSleepConfig?.[appId] : undefined;
+        const enabled =
+          typeof override?.enabled === 'boolean'
+            ? override.enabled
+            : (typeof state.perAppSleepSchedule?.[appId] === 'boolean'
+                ? state.perAppSleepSchedule[appId]
+                : (global.sleepEnabled ?? false));
+        return {
+          enabled,
+          startHour: override?.startHour ?? global.sleepStartHour ?? 22,
+          startMinute: override?.startMinute ?? global.sleepStartMinute ?? 0,
+          endHour: override?.endHour ?? global.sleepEndHour ?? 7,
+          endMinute: override?.endMinute ?? global.sleepEndMinute ?? 0,
+        };
+      },
+
+      updateAppSleepConfig: (appId, patch) => {
+        if (!appId) return;
+        set((s) => {
+          const prev = s.perAppSleepConfig?.[appId] ?? {};
+          const nextOverride = { ...prev, ...patch };
+          return {
+            perAppSleepConfig: {
+              ...(s.perAppSleepConfig || {}),
+              [appId]: nextOverride,
+            },
+            ...(typeof patch.enabled === 'boolean'
+              ? {
+                  perAppSleepSchedule: {
+                    ...(s.perAppSleepSchedule || {}),
+                    [appId]: patch.enabled,
+                  },
+                }
+              : {}),
+          };
+        });
       },
 
       updateSettings: (patch) =>
@@ -360,8 +470,8 @@ export const useVoidStore = create<VoidStore>()(
                   enabled: !!nextSettings.antiScrollEnabled,
                   maxScrollCount: nextSettings.antiScrollMaxCount,
                   defaultIntention: nextSettings.antiScrollDefaultIntention,
-                  sessionDurationEnabled: nextSettings.sessionDurationEnabled !== false,
-                  dailyPassLimitEnabled: nextSettings.dailyPassLimitEnabled !== false,
+                  sessionDurationEnabled: nextSettings.sessionDurationEnabled === true,
+                  dailyPassLimitEnabled: nextSettings.dailyPassLimitEnabled === true,
                   dmPassesPerHour: nextSettings.dmPassesPerHour ?? 6,
                   perAppMaxScrolls: state.perAppAntiScroll ?? {},
                 });
@@ -943,10 +1053,40 @@ export const useVoidStore = create<VoidStore>()(
           } else if (state.settings.strictMode) {
             return true;
           }
-          if (state.perAppSleepSchedule?.[appId] && isWithinSleepSchedule(state.focusSchedule)) {
-            return true;
+          if (state.focusSchedule?.sleepEnabled) {
+            const appSleep = state.getAppSleepConfig(appId);
+            if (
+              appSleep.enabled &&
+              isWithinSleepSchedule({
+                ...state.focusSchedule,
+                sleepEnabled: true,
+                sleepStartHour: appSleep.startHour,
+                sleepStartMinute: appSleep.startMinute,
+                sleepEndHour: appSleep.endHour,
+                sleepEndMinute: appSleep.endMinute,
+              })
+            ) {
+              return true;
+            }
           }
-          return isFocusScheduleActiveForApp(state.focusSchedule, appId, new Date(), state.selectedAppIds);
+          if (state.focusSchedule?.enabled) {
+            const appFocus = state.getAppFocusSchedule(appId);
+            if (
+              appFocus.enabled &&
+              isWithinWorkSchedule({
+                enabled: true,
+                startHour: appFocus.startHour,
+                startMinute: appFocus.startMinute,
+                endHour: appFocus.endHour,
+                endMinute: appFocus.endMinute,
+                days: appFocus.days,
+                appIds: [appId],
+              })
+            ) {
+              return true;
+            }
+          }
+          return false;
         }
         if (state.settings.strictMode) return true;
         const schedule = state.focusSchedule;
@@ -971,6 +1111,8 @@ export const useVoidStore = create<VoidStore>()(
         perAppStrictMode: state.perAppStrictMode ?? {},
         perAppAlternatives: state.perAppAlternatives ?? {},
         perAppSleepSchedule: state.perAppSleepSchedule ?? {},
+        perAppFocusSchedule: state.perAppFocusSchedule ?? {},
+        perAppSleepConfig: state.perAppSleepConfig ?? {},
         streaks: state.streaks,
         achievements: state.achievements,
         dailyPassHistory: state.dailyPassHistory,
@@ -1016,8 +1158,8 @@ export const useVoidStore = create<VoidStore>()(
                 enabled: !!state.settings.antiScrollEnabled,
                 maxScrollCount: state.settings.antiScrollMaxCount,
                 defaultIntention: state.settings.antiScrollDefaultIntention,
-                sessionDurationEnabled: state.settings.sessionDurationEnabled !== false,
-                dailyPassLimitEnabled: state.settings.dailyPassLimitEnabled !== false,
+                sessionDurationEnabled: state.settings.sessionDurationEnabled === true,
+                dailyPassLimitEnabled: state.settings.dailyPassLimitEnabled === true,
                 dmPassesPerHour: state.settings.dmPassesPerHour ?? 6,
                 perAppMaxScrolls: state.perAppAntiScroll ?? {},
               });

@@ -7,8 +7,6 @@ import {
   Platform,
   Image,
   Pressable,
-  TouchableOpacity,
-  Modal,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import Svg, { Circle, G } from 'react-native-svg';
@@ -28,11 +26,12 @@ import { useScrollNavBar } from '../../src/hooks/useScrollNavBar';
 
 const ANDROID_CUTOUT_FALLBACK = 28;
 
-interface AdviceAppTarget {
+interface LeastSuccessfulBarItem {
   app: InstalledApp;
   unmindfulCount: number;
-  daysActive: number;
-  recommendation: string;
+  resistedCount: number;
+  totalAttempts: number;
+  resistRate: number;
 }
 
 export default function InsightsScreen() {
@@ -46,8 +45,6 @@ export default function InsightsScreen() {
   const events = useVoidStore((s) => s.interventionEvents ?? []);
   const avgSessionMinutes = useVoidStore((s) => s.settings.avgSessionMinutes);
   const updatePermissionStatus = useVoidStore((s) => s.updatePermissionStatus);
-  const setAppDuration = useVoidStore((s) => s.setAppDuration);
-  const setAppAntiScroll = useVoidStore((s) => s.setAppAntiScroll);
 
   const topInset = Math.max(
     insets.top,
@@ -57,7 +54,6 @@ export default function InsightsScreen() {
   const contentPaddingBottom = tabBarHeight + 36;
 
   const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
-  const [selectedAdvice, setSelectedAdvice] = useState<AdviceAppTarget | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -110,7 +106,7 @@ export default function InsightsScreen() {
   }, [updatePermissionStatus]);
 
   // Least successful apps (apps with most unmindful/passed opens)
-  const leastSuccessfulApps = useMemo(() => {
+  const leastSuccessfulApps: LeastSuccessfulBarItem[] = useMemo(() => {
     const list = StatisticsRepository.getTopTemptations(
       events,
       installedApps,
@@ -124,25 +120,29 @@ export default function InsightsScreen() {
 
     return guarded.slice(0, 5).map((item) => {
       const unmindfulCount = item.passCount;
-      const distinctDays = new Set<string>();
-      for (const e of events) {
-        if (
-          e.packageName === item.app.packageName &&
-          (e.continued || e.passRequested || e.result === 'PASSED')
-        ) {
-          const d = new Date(e.timestamp);
-          distinctDays.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
-        }
-      }
-      const daysActive = Math.max(1, distinctDays.size);
+      const eventResisted = events.filter(
+        (e) => e.packageName === item.app.packageName && (e.result === 'CLOSED' || e.dismissed)
+      ).length;
+      const resistedCount = Math.max(
+        statsByApp[item.app.packageName]?.preventedCount ?? 0,
+        eventResisted
+      );
+      const totalAttempts = unmindfulCount + resistedCount;
+      const resistRate = totalAttempts > 0 ? Math.round((resistedCount / totalAttempts) * 100) : 0;
+
       return {
         app: item.app,
         unmindfulCount,
-        daysActive,
-        recommendation: `Set a 3-minute opening duration and turn on Anti-Scroll reminder for ${item.app.appName} to break the scrolling loop.`,
+        resistedCount,
+        totalAttempts,
+        resistRate,
       };
     });
   }, [events, installedApps, avgSessionMinutes, statsByApp, selectedAppIds]);
+
+  const maxBarTotal = useMemo(() => {
+    return leastSuccessfulApps.reduce((max, item) => Math.max(max, item.totalAttempts), 1);
+  }, [leastSuccessfulApps]);
 
   // Sessions stats: Total, Mindful opens, Time saved
   const sessionsStats = useMemo(() => {
@@ -162,12 +162,6 @@ export default function InsightsScreen() {
   const openingReasons = useMemo(() => {
     return StatisticsRepository.getIntentionBreakdown(events);
   }, [events]);
-
-  const handleApplyAdvice = (advice: AdviceAppTarget) => {
-    setAppDuration(advice.app.packageName, 3);
-    setAppAntiScroll(advice.app.packageName, 5);
-    setSelectedAdvice(null);
-  };
 
   // Donut chart angles calculation
   const donutSegments = useMemo(() => {
@@ -205,71 +199,95 @@ export default function InsightsScreen() {
           <Text style={styles.headerTitle}>Insights</Text>
         </View>
 
-        {/* Section 1: Your least successful apps */}
+        {/* Section 1: Your least successful apps (Visual Bar Chart) */}
         <View style={styles.section}>
           <Text style={styles.sectionHeader}>Your least successful apps</Text>
 
           {leastSuccessfulApps.length > 0 ? (
-            <View style={styles.cardGroup}>
-              {leastSuccessfulApps.map((item, idx) => {
-                const hasIcon = !!item.app.icon && item.app.icon.length > 0;
-                return (
-                  <View key={item.app.packageName}>
-                    <View style={styles.leastSuccessfulRow}>
-                      <Pressable
-                        style={styles.rowMain}
-                        onPress={() => {
-                          router.push({
-                            pathname: '/app-detail' as any,
-                            params: {
-                              packageName: item.app.packageName,
-                              appName: item.app.appName,
-                            },
-                          });
-                        }}
-                      >
-                        <View style={styles.iconContainer}>
-                          {hasIcon ? (
-                            <Image
-                              source={getAppIconSource(item.app.icon!)}
-                              style={styles.appIcon}
-                              fadeDuration={0}
-                            />
-                          ) : (
-                            <View style={styles.fallbackIcon}>
-                              <Text style={styles.fallbackLetter}>
-                                {item.app.appName.charAt(0).toUpperCase()}
-                              </Text>
-                            </View>
-                          )}
-                        </View>
+            <View style={styles.barsCard}>
+              <View style={styles.barsList}>
+                {leastSuccessfulApps.map((item) => {
+                  const hasIcon = !!item.app.icon && item.app.icon.length > 0;
+                  const totalWidthPct = Math.max(8, Math.round((item.totalAttempts / maxBarTotal) * 100));
+                  const unmindfulSharePct =
+                    item.totalAttempts > 0
+                      ? Math.round((item.unmindfulCount / item.totalAttempts) * totalWidthPct)
+                      : totalWidthPct;
+                  const resistedSharePct = Math.max(0, totalWidthPct - unmindfulSharePct);
 
-                        <View style={styles.rowInfo}>
-                          <Text style={styles.rowTitle} numberOfLines={1}>
+                  return (
+                    <Pressable
+                      key={item.app.packageName}
+                      style={styles.barRowItem}
+                      onPress={() => {
+                        router.push({
+                          pathname: '/app-stats' as any,
+                          params: {
+                            packageName: item.app.packageName,
+                            appName: item.app.appName,
+                          },
+                        });
+                      }}
+                    >
+                      <View style={styles.barRowHeader}>
+                        <View style={styles.barAppIdentity}>
+                          <View style={styles.barIconWrap}>
+                            {hasIcon ? (
+                              <Image
+                                source={getAppIconSource(item.app.icon!)}
+                                style={styles.barAppIcon}
+                                fadeDuration={0}
+                              />
+                            ) : (
+                              <View style={styles.barFallbackIcon}>
+                                <Text style={styles.barFallbackLetter}>
+                                  {item.app.appName.charAt(0).toUpperCase()}
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+                          <Text style={styles.barAppName} numberOfLines={1}>
                             {item.app.appName}
                           </Text>
-                          <Text style={styles.rowSubtitle}>
-                            {item.daysActive}d {item.unmindfulCount}x unmindful
-                          </Text>
                         </View>
-                      </Pressable>
+                        <Text style={styles.barMetricText}>
+                          {item.resistRate}% resisted
+                        </Text>
+                      </View>
 
-                      {/* Fix Advice Pill Button */}
-                      <TouchableOpacity
-                        style={styles.fixButton}
-                        activeOpacity={0.75}
-                        onPress={() => setSelectedAdvice(item)}
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Fix advice for ${item.app.appName}`}
-                      >
-                        <Text style={styles.fixButtonText}>fix ?</Text>
-                      </TouchableOpacity>
-                    </View>
-                    {idx < leastSuccessfulApps.length - 1 && <View style={styles.rowDivider} />}
-                  </View>
-                );
-              })}
+                      <View style={styles.barTrack}>
+                        {unmindfulSharePct > 0 && (
+                          <View
+                            style={[
+                              styles.barFillUnmindful,
+                              { width: `${unmindfulSharePct}%` },
+                            ]}
+                          />
+                        )}
+                        {resistedSharePct > 0 && (
+                          <View
+                            style={[
+                              styles.barFillResisted,
+                              { width: `${resistedSharePct}%` },
+                            ]}
+                          />
+                        )}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={styles.chartLegendRow}>
+                <View style={styles.chartLegendItem}>
+                  <View style={[styles.chartLegendDot, { backgroundColor: '#8FA0FF' }]} />
+                  <Text style={styles.chartLegendText}>Unmindful</Text>
+                </View>
+                <View style={styles.chartLegendItem}>
+                  <View style={[styles.chartLegendDot, { backgroundColor: 'rgba(255, 255, 255, 0.24)' }]} />
+                  <Text style={styles.chartLegendText}>Resisted</Text>
+                </View>
+              </View>
             </View>
           ) : (
             <Pressable
@@ -370,41 +388,6 @@ export default function InsightsScreen() {
           )}
         </View>
       </ScrollView>
-
-      {/* Mindful Advice Modal */}
-      {selectedAdvice && (
-        <Modal
-          visible={!!selectedAdvice}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setSelectedAdvice(null)}
-        >
-          <View style={styles.modalBackdrop}>
-            <View style={styles.adviceSheet}>
-              <Text style={styles.adviceTitle}>
-                Mindful advice: {selectedAdvice.app.appName}
-              </Text>
-              <Text style={styles.adviceBody}>{selectedAdvice.recommendation}</Text>
-
-              <View style={styles.adviceActions}>
-                <Pressable
-                  style={styles.adviceCancelBtn}
-                  onPress={() => setSelectedAdvice(null)}
-                >
-                  <Text style={styles.adviceCancelText}>Dismiss</Text>
-                </Pressable>
-
-                <Pressable
-                  style={styles.adviceApplyBtn}
-                  onPress={() => handleApplyAdvice(selectedAdvice)}
-                >
-                  <Text style={styles.adviceApplyText}>Apply limit</Text>
-                </Pressable>
-              </View>
-            </View>
-          </View>
-        </Modal>
-      )}
     </Screen>
   );
 }
@@ -437,87 +420,115 @@ const styles = StyleSheet.create({
   cardGroup: {
     backgroundColor: 'rgba(255, 255, 255, 0.04)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: 'rgba(255, 255, 255, 0.045)',
     borderRadius: 22,
     overflow: 'hidden',
   },
-  leastSuccessfulRow: {
+  barsCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.045)',
+    borderRadius: 22,
+    padding: 18,
+    gap: 14,
+  },
+  chartLegendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 14,
+  },
+  chartLegendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  chartLegendDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  chartLegendText: {
+    fontFamily: Design.fonts.regular,
+    fontSize: 11.5,
+    color: '#A6A1A1',
+  },
+  barsList: {
+    gap: 14,
+  },
+  barRowItem: {
+    gap: 7,
+  },
+  barRowHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 14,
-    paddingHorizontal: 16,
+    gap: 10,
   },
-  rowMain: {
+  barAppIdentity: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 9,
+    minWidth: 0,
   },
-  iconContainer: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
+  barIconWrap: {
+    width: 26,
+    height: 26,
+    borderRadius: 7,
     overflow: 'hidden',
     backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    flexShrink: 0,
   },
-  appIcon: {
-    width: 40,
-    height: 40,
+  barAppIcon: {
+    width: 26,
+    height: 26,
   },
-  fallbackIcon: {
-    width: 40,
-    height: 40,
+  barFallbackIcon: {
+    width: 26,
+    height: 26,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
   },
-  fallbackLetter: {
-    fontFamily: Design.fonts.bold,
-    fontSize: 18,
-    color: '#FCFBFD',
-  },
-  rowInfo: {
-    flex: 1,
-    gap: 2,
-  },
-  rowTitle: {
-    fontFamily: Design.fonts.medium,
-    fontSize: 15,
-    color: '#FCFBFD',
-  },
-  rowSubtitle: {
-    fontFamily: Design.fonts.regular,
-    fontSize: 12.5,
-    color: '#A6A1A1',
-  },
-  fixButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 14,
-    backgroundColor: 'rgba(143, 160, 255, 0.16)',
-    borderWidth: 1,
-    borderColor: 'rgba(143, 160, 255, 0.35)',
-  },
-  fixButtonPressed: {
-    backgroundColor: 'rgba(143, 160, 255, 0.28)',
-  },
-  fixButtonText: {
+  barFallbackLetter: {
     fontFamily: Design.fonts.semibold,
     fontSize: 12,
-    color: '#8FA0FF',
+    color: '#FCFBFD',
   },
-  rowDivider: {
-    height: 1,
+  barAppName: {
+    flex: 1,
+    fontFamily: Design.fonts.medium,
+    fontSize: 14,
+    color: '#FCFBFD',
+  },
+  barMetricText: {
+    fontFamily: Design.fonts.regular,
+    fontSize: 12,
+    color: '#A6A1A1',
+    flexShrink: 0,
+  },
+  barTrack: {
+    height: 8,
+    borderRadius: 4,
     backgroundColor: 'rgba(255, 255, 255, 0.06)',
-    marginLeft: 68,
+    flexDirection: 'row',
+    overflow: 'hidden',
+  },
+  barFillUnmindful: {
+    height: '100%',
+    backgroundColor: '#8FA0FF',
+  },
+  barFillResisted: {
+    height: '100%',
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
   },
   emptyCard: {
     padding: 20,
     backgroundColor: 'rgba(255, 255, 255, 0.04)',
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: 'rgba(255, 255, 255, 0.045)',
   },
   emptyText: {
     fontFamily: Design.fonts.regular,
@@ -557,7 +568,7 @@ const styles = StyleSheet.create({
   reasonsCard: {
     backgroundColor: 'rgba(255, 255, 255, 0.04)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: 'rgba(255, 255, 255, 0.045)',
     borderRadius: 22,
     padding: 18,
     flexDirection: 'row',
@@ -594,64 +605,5 @@ const styles = StyleSheet.create({
     fontFamily: Design.fonts.medium,
     fontSize: 13,
     color: '#FCFBFD',
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
-  },
-  adviceSheet: {
-    width: '100%',
-    maxWidth: 340,
-    backgroundColor: '#161616',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
-    padding: 22,
-    gap: 12,
-  },
-  adviceTitle: {
-    fontFamily: Design.fonts.semibold,
-    fontSize: 17,
-    color: '#FCFBFD',
-  },
-  adviceBody: {
-    fontFamily: Design.fonts.regular,
-    fontSize: 14,
-    color: '#A6A1A1',
-    lineHeight: 20,
-  },
-  adviceActions: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 8,
-  },
-  adviceCancelBtn: {
-    flex: 1,
-    paddingVertical: 11,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  adviceCancelText: {
-    fontFamily: Design.fonts.medium,
-    fontSize: 13,
-    color: '#A6A1A1',
-  },
-  adviceApplyBtn: {
-    flex: 1,
-    paddingVertical: 11,
-    borderRadius: 14,
-    backgroundColor: '#8FA0FF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  adviceApplyText: {
-    fontFamily: Design.fonts.semibold,
-    fontSize: 13,
-    color: '#080707',
   },
 });

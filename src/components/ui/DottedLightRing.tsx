@@ -11,6 +11,7 @@ import {
   Platform,
 } from 'react-native';
 import { Canvas, Circle, Group, BlurMask } from '@shopify/react-native-skia';
+import { Design } from '../../theme/design';
 import { MorphText } from './MorphText';
 
 export interface DottedLightRingProps {
@@ -31,13 +32,31 @@ interface DotPoint {
   x: number;
   y: number;
   angle: number; // 0 at 12 o'clock, increasing clockwise to 2*PI
-  ringIndex: number;
   baseRadius: number;
   maxRadius: number;
+  unlitOpacity: number;
+  isBrightStar: boolean;
+  phaseX: number;
+  phaseY: number;
+  speedX: number;
+  speedY: number;
+  ampX: number;
+  ampY: number;
 }
 
 const DEFAULT_SIZE = 240;
 const TWO_PI = 2 * Math.PI;
+
+/** Deterministic Mulberry32 PRNG so the organic constellation stays stable across renders */
+function createSeededRng(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 export const DottedLightRing: React.FC<DottedLightRingProps> = ({
   value,
@@ -94,8 +113,37 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
   const [entranceProgress, setEntranceProgress] = useState(0);
   const hasMountedRef = useRef(false);
 
+  // Gentle live per-dot floating driven by rAF (~30fps) so Skia circles always animate smoothly
+  const [floatTime, setFloatTime] = useState(0);
+
+  useEffect(() => {
+    if (reduceMotion) {
+      setFloatTime(0);
+      return;
+    }
+
+    let rafId: number | null = null;
+    const startMs = Date.now();
+    let lastUpdateMs = 0;
+
+    const tick = () => {
+      const now = Date.now();
+      if (now - lastUpdateMs >= 32) {
+        lastUpdateMs = now;
+        setFloatTime((now - startMs) / 1000);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [reduceMotion]);
+
   const animFrameRef = useRef<number | null>(null);
   const isDraggingRef = useRef(false);
+  const lastDragAngleRef = useRef<number | null>(null);
   const lastUserInteractionTime = useRef(0);
   const lastHapticTimeRef = useRef(0);
   const touchOriginRef = useRef({ locationX: center, locationY: center });
@@ -188,39 +236,66 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
     };
   }, [targetAngle, reduceMotion]);
 
-  // Precompute 4 concentric rings with cohesive, uniform dot sizes
+  // Precompute an organic "messy-organized" annular constellation of dots
+  // using deterministic Poisson-disc-style spacing and per-star shade variation.
   const scale = size / DEFAULT_SIZE;
   const { dots } = useMemo(() => {
-    const ringRadii = [74 * scale, 85 * scale, 96 * scale, 107 * scale];
-    const ringCounts = [48, 56, 64, 72];
-    const uniformBaseR = 1.45 * scale;
-    const uniformMaxR = 2.05 * scale;
+    const innerR = 68 * scale;
+    const outerR = 110 * scale;
+    const minSpacing = 9.0 * scale;
+    const minSpacingSq = minSpacing * minSpacing;
+    const targetCount = 195;
+    const maxAttempts = 4500;
 
+    const rng = createSeededRng(42071);
     const allDots: DotPoint[] = [];
-    let idCounter = 0;
 
-    for (let r = 0; r < ringRadii.length; r++) {
-      const radius = ringRadii[r];
-      const count = ringCounts[r];
-      const angularOffset = (r * Math.PI) / count + (r % 2 === 1 ? 0.035 : 0);
+    for (let attempt = 0; attempt < maxAttempts && allDots.length < targetCount; attempt++) {
+      // Sample area-uniformly within the annulus, with slight Gaussian-like bias toward the band center
+      const u = rng();
+      const v = rng();
+      const rMix = (u + v) * 0.5;
+      const radius = innerR + rMix * (outerR - innerR);
+      const angle = rng() * TWO_PI;
 
-      for (let i = 0; i < count; i++) {
-        const angle = (i / count) * TWO_PI + angularOffset;
-        const normalizedAngle = ((angle % TWO_PI) + TWO_PI) % TWO_PI;
-        const cartesianAngle = normalizedAngle - Math.PI / 2;
-        const x = center + radius * Math.cos(cartesianAngle);
-        const y = center + radius * Math.sin(cartesianAngle);
+      const cartesianAngle = angle - Math.PI / 2;
+      const x = center + radius * Math.cos(cartesianAngle);
+      const y = center + radius * Math.sin(cartesianAngle);
 
-        allDots.push({
-          id: idCounter++,
-          x,
-          y,
-          angle: normalizedAngle,
-          ringIndex: r,
-          baseRadius: uniformBaseR,
-          maxRadius: uniformMaxR,
-        });
+      // Enforce minimum spacing so dots never overlap or clump awkwardly
+      let tooClose = false;
+      for (let j = 0; j < allDots.length; j++) {
+        const dx = allDots[j].x - x;
+        const dy = allDots[j].y - y;
+        if (dx * dx + dy * dy < minSpacingSq) {
+          tooClose = true;
+          break;
+        }
       }
+      if (tooClose) continue;
+
+      const sizeJitter = 0.84 + rng() * 0.34;
+      const shadeRoll = rng();
+      // Varied unselected star shades: some dimmer grey, some noticeably lighter
+      const unlitOpacity = 0.22 + Math.pow(shadeRoll, 1.35) * 0.44;
+      const isBrightStar = shadeRoll > 0.62;
+
+      allDots.push({
+        id: allDots.length,
+        x,
+        y,
+        angle,
+        baseRadius: 2.15 * scale * sizeJitter,
+        maxRadius: 3.15 * scale * sizeJitter,
+        unlitOpacity,
+        isBrightStar,
+        phaseX: rng() * TWO_PI,
+        phaseY: rng() * TWO_PI,
+        speedX: 0.75 + rng() * 0.65,
+        speedY: 0.75 + rng() * 0.65,
+        ampX: (2.0 + rng() * 1.4) * scale,
+        ampY: (2.0 + rng() * 1.4) * scale,
+      });
     }
 
     allDots.sort((a, b) => a.angle - b.angle);
@@ -253,7 +328,7 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
   }, []);
 
   const handleTouchCoord = useCallback(
-    (touchX: number, touchY: number, isFinal: boolean = false) => {
+    (touchX: number, touchY: number, isFinal: boolean = false, isMove: boolean = false) => {
       if (animFrameRef.current !== null) {
         cancelAnimationFrame(animFrameRef.current);
         animFrameRef.current = null;
@@ -267,6 +342,7 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
       ) {
         if (isFinal) {
           isDraggingRef.current = false;
+          lastDragAngleRef.current = null;
           propsRef.current.onCommit?.(prevReportedValue.current);
         }
         return;
@@ -280,6 +356,7 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
       if (!Number.isFinite(dist) || dist < 18 || dist > curSize * 1.1) {
         if (isFinal) {
           isDraggingRef.current = false;
+          lastDragAngleRef.current = null;
           curOnCommit?.(prevReportedValue.current);
         }
         return;
@@ -289,7 +366,18 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
       if (angle < 0) angle += TWO_PI;
       if (!Number.isFinite(angle)) return;
 
+      // Prevent crossing the 12 o'clock boundary directly between min and max while sliding
+      if (isMove && lastDragAngleRef.current !== null) {
+        const prevAngle = lastDragAngleRef.current;
+        if (prevAngle > TWO_PI * 0.65 && angle < TWO_PI * 0.35) {
+          angle = TWO_PI;
+        } else if (prevAngle < TWO_PI * 0.35 && angle > TWO_PI * 0.65) {
+          angle = 0;
+        }
+      }
+
       const clampedAngle = Math.max(0, Math.min(TWO_PI, angle));
+      lastDragAngleRef.current = clampedAngle;
       setVisualSweepAngle(clampedAngle);
       setEntranceProgress(1);
 
@@ -304,6 +392,7 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
 
       if (isFinal) {
         isDraggingRef.current = false;
+        lastDragAngleRef.current = null;
         const finalTargetAngle = ((snapped - curMin) / Math.max(1, curMax - curMin)) * TWO_PI;
         setVisualSweepAngle(Number.isFinite(finalTargetAngle) ? finalTargetAngle : clampedAngle);
         curOnCommit?.(snapped);
@@ -335,22 +424,24 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
             ? evt.nativeEvent.locationY
             : center;
         touchOriginRef.current = { locationX: locX, locationY: locY };
-        handleTouchCoord(locX, locY, false);
+        lastDragAngleRef.current = null;
+        handleTouchCoord(locX, locY, false, false);
       },
       onPanResponderMove: (_evt: GestureResponderEvent, gestureState: PanResponderGestureState) => {
         lastUserInteractionTime.current = Date.now();
         const currentX = touchOriginRef.current.locationX + gestureState.dx;
         const currentY = touchOriginRef.current.locationY + gestureState.dy;
-        handleTouchCoord(currentX, currentY, false);
+        handleTouchCoord(currentX, currentY, false, true);
       },
       onPanResponderRelease: (_evt: GestureResponderEvent, gestureState: PanResponderGestureState) => {
         lastUserInteractionTime.current = Date.now();
         const currentX = touchOriginRef.current.locationX + gestureState.dx;
         const currentY = touchOriginRef.current.locationY + gestureState.dy;
-        handleTouchCoord(currentX, currentY, true);
+        handleTouchCoord(currentX, currentY, true, true);
       },
       onPanResponderTerminate: () => {
         isDraggingRef.current = false;
+        lastDragAngleRef.current = null;
         if (animFrameRef.current !== null) {
           cancelAnimationFrame(animFrameRef.current);
           animFrameRef.current = null;
@@ -367,8 +458,8 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
       ? Math.max(0.001, Math.min(TWO_PI, visualSweepAngle))
       : 0.001;
 
-    const lit: Array<DotPoint & { brightness: number; r: number }> = [];
-    const unlit: Array<DotPoint & { r: number }> = [];
+    const lit: Array<DotPoint & { brightness: number; r: number; fx: number; fy: number }> = [];
+    const unlit: Array<DotPoint & { r: number; fx: number; fy: number }> = [];
 
     for (const dot of dots) {
       let brightness = 0;
@@ -384,16 +475,18 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
 
       const safeB = Number.isFinite(brightness) ? Math.max(0, Math.min(1, brightness)) : 0;
       const r = dot.baseRadius + (dot.maxRadius - dot.baseRadius) * safeB;
+      const fx = dot.x + Math.sin(floatTime * dot.speedX + dot.phaseX) * dot.ampX;
+      const fy = dot.y + Math.cos(floatTime * dot.speedY + dot.phaseY) * dot.ampY;
 
       if (safeB > 0.04) {
-        lit.push({ ...dot, brightness: safeB, r });
+        lit.push({ ...dot, brightness: safeB, r, fx, fy });
       } else {
-        unlit.push({ ...dot, r: dot.baseRadius });
+        unlit.push({ ...dot, r: dot.baseRadius, fx, fy });
       }
     }
 
     return { litDots: lit, unlitDots: unlit };
-  }, [dots, visualSweepAngle]);
+  }, [dots, visualSweepAngle, floatTime]);
 
   const displayedNumericValue = useMemo(() => {
     const safeAngle = Number.isFinite(visualSweepAngle)
@@ -426,28 +519,43 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
       }}
     >
       <Canvas style={StyleSheet.absoluteFill} pointerEvents="none">
-        {/* Unselected dots: same dot geometry, smaller size, muted #A6A1A1, zero glow */}
-        <Group opacity={0.22 * (0.4 + 0.6 * entranceProgress)}>
+        {/* Unselected dots: uniform #A6A1A1 grey, zero glow */}
+        <Group opacity={0.28 * (0.4 + 0.6 * entranceProgress)}>
           {unlitDots.map((dot) => (
             <Circle
               key={`unlit-${dot.id}`}
-              cx={dot.x}
-              cy={dot.y}
+              cx={dot.fx}
+              cy={dot.fy}
               r={dot.r}
               color="#A6A1A1"
             />
           ))}
         </Group>
 
-        {/* Selected dots subtle #FCFBFD glow (matching VoidSlideButton thumb glow, scaled down) */}
-        <Group opacity={0.36 * (0.4 + 0.6 * entranceProgress)}>
-          <BlurMask blur={3.2 * scale} style="normal" />
+        {/* Selected dots subtle nebula halo */}
+        <Group opacity={0.18 * (0.4 + 0.6 * entranceProgress)}>
+          <BlurMask blur={5.5 * scale} style="normal" />
+          {litDots.map((dot) => (
+            <Circle
+              key={`nebula-${dot.id}`}
+              cx={dot.fx}
+              cy={dot.fy}
+              r={dot.r * 1.65}
+              color="#7E8CE0"
+              opacity={dot.brightness}
+            />
+          ))}
+        </Group>
+
+        {/* Selected dots inner #FCFBFD bloom */}
+        <Group opacity={0.24 * (0.4 + 0.6 * entranceProgress)}>
+          <BlurMask blur={2.8 * scale} style="normal" />
           {litDots.map((dot) => (
             <Circle
               key={`glow-${dot.id}`}
-              cx={dot.x}
-              cy={dot.y}
-              r={dot.r * 1.15}
+              cx={dot.fx}
+              cy={dot.fy}
+              r={dot.r * 1.18}
               color="#FCFBFD"
               opacity={dot.brightness}
             />
@@ -459,17 +567,17 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
           {litDots.map((dot) => (
             <Circle
               key={`lit-${dot.id}`}
-              cx={dot.x}
-              cy={dot.y}
+              cx={dot.fx}
+              cy={dot.fy}
               r={dot.r}
               color="#FCFBFD"
-              opacity={0.35 + 0.65 * dot.brightness}
+              opacity={0.42 + 0.58 * dot.brightness}
             />
           ))}
         </Group>
       </Canvas>
 
-      {/* Center Value with slow, clean MorphText animation */}
+      {/* Center Value with slow, clean MorphText animation (number + unit only) */}
       <View style={styles.centerContainer} pointerEvents="none">
         <View style={styles.centerValueRow}>
           <MorphText
@@ -479,11 +587,6 @@ export const DottedLightRing: React.FC<DottedLightRingProps> = ({
           />
           {unit ? <Text style={styles.centerUnitText}> {unit}</Text> : null}
         </View>
-        {label ? (
-          <Text style={styles.centerLabelText} numberOfLines={1}>
-            {label}
-          </Text>
-        ) : null}
       </View>
 
       <View style={StyleSheet.absoluteFill} {...panResponder.panHandlers} />
@@ -511,9 +614,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   centerValueText: {
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif',
-    fontWeight: '600',
-    fontSize: 27,
+    fontFamily: Design.fonts.bold,
+    fontWeight: '700',
+    fontSize: 28,
     color: '#FCFBFD',
     letterSpacing: -0.5,
     fontVariant: ['tabular-nums'],

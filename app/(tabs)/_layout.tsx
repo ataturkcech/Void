@@ -5,9 +5,9 @@ import { BlurTargetView } from 'expo-blur';
 import { VoidNavBar, type TabKey } from '../../src/components/ui/VoidNavBar';
 import { AppBackground } from '../../src/components/ui/AppBackground';
 
-// Easy ease cubic bezier curve matching VoidNavBar and Void design system
-const EASY_EASE = Easing.bezier(0.25, 0.1, 0.25, 1.0);
-const ANIMATION_DURATION = 280;
+// Calm ease-out curve matching VoidNavBar
+const CALM_EASE = Easing.bezier(0.22, 1, 0.36, 1.0);
+const ANIMATION_DURATION = 320;
 
 export default function TabsLayout() {
   const blurTargetRef = useRef<View | null>(null);
@@ -39,15 +39,16 @@ export default function TabsLayout() {
         <AppBackground />
         <Tabs
           initialRouteName="index"
+          backBehavior="history"
           screenOptions={{
             headerShown: false,
             sceneStyle: styles.scene,
-            animation: 'shift',
+            animation: 'fade',
             transitionSpec: {
               animation: 'timing',
               config: {
                 duration: ANIMATION_DURATION,
-                easing: EASY_EASE,
+                easing: CALM_EASE,
               },
             },
             sceneStyleInterpolator: ({ current }) => ({
@@ -56,14 +57,6 @@ export default function TabsLayout() {
                   inputRange: [-1, 0, 1],
                   outputRange: [0, 1, 0],
                 }),
-                transform: [
-                  {
-                    translateX: current.progress.interpolate({
-                      inputRange: [-1, 0, 1],
-                      outputRange: [-24, 0, 24],
-                    }),
-                  },
-                ],
               },
             }),
           }}

@@ -31,7 +31,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     position: 'relative',
     borderWidth: 1,
-    borderColor: 'rgba(242, 244, 248, 0.08)',
+    borderColor: 'rgba(242, 244, 248, 0.045)',
   },
   inner: {
     position: 'relative',

@@ -457,7 +457,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     position: 'relative',
     borderWidth: 1,
-    borderColor: 'rgba(242, 244, 248, 0.08)',
+    borderColor: 'rgba(242, 244, 248, 0.045)',
     backgroundColor: CARD_BG,
   },
   headerOverlay: {
@@ -521,7 +521,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
+    borderColor: 'rgba(255, 255, 255, 0.06)',
   },
   inspectText: {
     fontFamily: Design.fonts.medium,

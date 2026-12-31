@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, StyleSheet, Pressable, TouchableOpacity, Text, Vibration, Platform } from 'react-native';
+import { View, StyleSheet, Pressable, TouchableOpacity, Text, Vibration, Platform, useWindowDimensions } from 'react-native';
 import Animated, {
     Easing,
     useAnimatedStyle,
@@ -13,9 +13,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { VoidIcon } from '../../src/components/ui/VoidIcon';
 import { VoidSlideButton } from '../components/ui/VoidSlideButton';
+import { EnjoyTheLoopOverlay, useEnjoyLoopTransition } from '../components/ui/EnjoyTheLoopOverlay';
 import { Design } from '../theme/voidTheme';
 import { getRandomPassExpiredMessage } from '../data/passExpiredMessages';
 import { InterventionLevel } from '../types/interventionEvent';
+import { getOpeningReasonRule } from '../types/void';
 import { useVoidStore } from '../store/useVoidStore';
 
 export type VoidScreenProps = {
@@ -139,10 +141,28 @@ export function VoidScreen({
     const isSelectionRequired = !isPassExpired && effectiveOpens30Min >= 4;
     const [selectedReason, setSelectedReason] = useState<string | undefined>(undefined);
     const customReasons = useVoidStore((s) => s.settings?.customOpeningReasons);
+    const openingReasonRules = useVoidStore((s) => s.settings?.openingReasonRules);
     const availableReasons = (customReasons && customReasons.length > 0) ? customReasons : OPEN_REASONS;
+    const selectedRule = getOpeningReasonRule(selectedReason, openingReasonRules);
+    const isNonBlockingReason = selectedRule.mode === 'non_blocking';
+    const isMessageSomeoneSelected = Boolean(
+        !isNonBlockingReason &&
+        selectedReason &&
+        selectedReason.trim().toLowerCase().includes('message')
+    );
+    const isPassLimitExempt = isMessageSomeoneSelected || (isNonBlockingReason && selectedRule.consumePass !== true);
     const isIntentionMissing = isSelectionRequired && (!selectedReason || selectedReason.trim() === '');
-    const passButtonDisabled = strictMode || (!isPassExpired && passesRemaining <= 0) || isIntentionMissing;
+    const passButtonDisabled =
+        strictMode ||
+        (!isPassExpired && passesRemaining <= 0 && !isPassLimitExempt) ||
+        isIntentionMissing;
     const insets = useSafeAreaInsets();
+    const { width, height } = useWindowDimensions();
+    const isCompactHeight = height < 700;
+    const isNarrow = width < 360;
+    const heroFontSize = Math.min(35, Math.max(26, Math.round(width * 0.088)));
+    const heroLineHeight = Math.round(heroFontSize * 1.24);
+    const horizontalPad = isNarrow ? 18 : 26;
     const topInset = Math.max(
         insets.top,
         Platform.OS === 'android' ? ANDROID_CUTOUT_FALLBACK : 0,
@@ -172,6 +192,12 @@ export function VoidScreen({
 
     const passGranting = useRef(false);
     const closeClicked = useRef(false);
+    const {
+        isTransitioning,
+        contentFadeStyle,
+        loopTextStyle,
+        runEnjoyLoopSequence,
+    } = useEnjoyLoopTransition();
 
     useEffect(() => {
         if (hapticEnabled) {
@@ -255,21 +281,10 @@ export function VoidScreen({
         }
     };
 
-    const handlePass = () => {
-        if (!buttonsUnlocked || passGranting.current) return;
-        if (isSelectionRequired && (!selectedReason || selectedReason.trim() === '')) {
-            if (hapticEnabled) {
-                try { Vibration.vibrate([0, 30, 50, 30]); } catch {}
-            }
-            return;
-        }
-        passGranting.current = true;
-        if (hapticEnabled) {
-            try { Vibration.vibrate(25); } catch {}
-        }
+    const executePassAction = (): boolean | Promise<boolean> => {
         if (isPassExpired && onExtendSession) {
             onExtendSession(2);
-            return;
+            return true;
         }
         if (onGrantPass) {
             const reasonToPass = (selectedReason && selectedReason.trim()) ? selectedReason.trim() : undefined;
@@ -286,51 +301,91 @@ export function VoidScreen({
                     return false;
                 });
         }
+        return true;
+    };
+
+    const handlePass = () => {
+        if (!buttonsUnlocked || passGranting.current) return;
+        if (isSelectionRequired && (!selectedReason || selectedReason.trim() === '')) {
+            if (hapticEnabled) {
+                try { Vibration.vibrate([0, 30, 50, 30]); } catch {}
+            }
+            return;
+        }
+        passGranting.current = true;
+        if (hapticEnabled) {
+            try { Vibration.vibrate(25); } catch {}
+        }
+
+        // Skip the post-drag "Enjoy the loop." sequence when messaging someone,
+        // when no passes remain, or when advancing to the duration-selection step
+        if (isMessageSomeoneSelected || (isPassExpired && (passesRemaining <= 0 || !onExtendSession))) {
+            return executePassAction();
+        }
+
+        return runEnjoyLoopSequence(() => executePassAction());
     };
 
     const sliderText = useMemo(() => {
         if (isPassExpired) {
-            return `Slide to extend 2 minutes`;
+            return onExtendSession ? `Slide to extend 2 minutes` : `Slide to extend`;
         }
         if (isIntentionMissing) {
             return `Select intention to continue`;
         }
+        if (isNonBlockingReason) {
+            return `Slide to continue (${passDurationMinutes}m · +${selectedRule.extendMinutes}m)`;
+        }
+        if (passesRemaining <= 0) {
+            return isMessageSomeoneSelected
+                ? `Slide to message (1m)`
+                : `No sessions left for ${appName}`;
+        }
         if (interventionLevel === 'BALANCED' || interventionLevel === 'HIGH') {
             return `Slide to continue (${passDurationMinutes}m)`;
         }
-        return passesRemaining > 0
-            ? `Slide to continue (${passDurationMinutes}m)`
-            : `No sessions left for ${appName}`;
-    }, [isPassExpired, isIntentionMissing, passesRemaining, appName, interventionLevel, passDurationMinutes]);
+        return `Slide to continue (${passDurationMinutes}m)`;
+    }, [isPassExpired, isIntentionMissing, passesRemaining, isMessageSomeoneSelected, appName, interventionLevel, passDurationMinutes]);
 
     const showSubheading = isPassExpired || showAlternatives;
-    const showReasonPrompt = !isPassExpired && (showAlternatives || effectiveOpens30Min >= 3);
+    const showReasonPrompt = !isPassExpired && !strictMode && (showAlternatives || effectiveOpens30Min >= 3 || passesRemaining <= 0);
     const isNew = typeof isNewOpen === 'boolean' ? isNewOpen : !isPassExpired;
 
     return (
         <View style={styles.container}>
             <Animated.View style={styles.root}>
                 <StatusBar hidden={true} />
-                <View
+                <Animated.View
+                    needsOffscreenAlphaCompositing
                     style={[
                         styles.content,
                         {
-                            paddingTop: Math.max(topInset + 18, 30),
-                            paddingBottom: Math.max(bottomInset + 20, 26),
+                            paddingHorizontal: horizontalPad,
+                            paddingTop: Math.max(topInset + (isCompactHeight ? 10 : 18), isCompactHeight ? 18 : 30),
+                            paddingBottom: Math.max(bottomInset + (isCompactHeight ? 12 : 20), isCompactHeight ? 16 : 26),
                         },
+                        contentFadeStyle,
                     ]}
+                    pointerEvents={isTransitioning ? 'none' : 'auto'}
                 >
-                    <View style={styles.heroSection}>
+                    <View style={[styles.heroSection, isCompactHeight && { gap: 18 }]}>
                         <View style={styles.statWrap}>
-                            <Animated.View style={titleStyle}>
-                                <Text style={styles.statText}>
+                            <Animated.View style={[titleStyle, { width: '100%' }]}>
+                                <Text
+                                    allowFontScaling={false}
+                                    maxFontSizeMultiplier={1.0}
+                                    style={[
+                                        styles.statText,
+                                        { fontSize: heroFontSize, lineHeight: heroLineHeight },
+                                    ]}
+                                >
                                     {isPassExpired ? "Your session ended for " : "You're opening "}
-                                    <Text style={styles.appNameHighlight}>{appName}</Text>
+                                    <Text allowFontScaling={false} style={styles.appNameHighlight}>{appName}</Text>
                                 </Text>
                             </Animated.View>
                             {showSubheading && (
-                                <Animated.View style={subheadingStyle}>
-                                    <Text style={styles.subheadingText}>
+                                <Animated.View style={[subheadingStyle, { width: '100%' }]}>
+                                    <Text allowFontScaling={false} maxFontSizeMultiplier={1.0} style={styles.subheadingText}>
                                         {isPassExpired
                                             ? passExpiredMessage
                                             : getSubheadingText(
@@ -354,7 +409,7 @@ export function VoidScreen({
                     >
                         {showReasonPrompt && (
                             <Animated.View style={[styles.reasonContainer, reasonStyle]}>
-                                <Text style={styles.reasonPromptTitle}>
+                                <Text allowFontScaling={false} maxFontSizeMultiplier={1.0} style={styles.reasonPromptTitle}>
                                     What are you here to do?
                                 </Text>
                                 <View style={styles.reasonChipsWrap}>
@@ -369,7 +424,14 @@ export function VoidScreen({
                                                     isSelected && styles.reasonChipSelected,
                                                 ]}
                                             >
-                                                <Text style={[styles.reasonChipText, isSelected && styles.reasonChipTextSelected]}>
+                                                <Text
+                                                    allowFontScaling={false}
+                                                    numberOfLines={1}
+                                                    adjustsFontSizeToFit
+                                                    minimumFontScale={0.85}
+                                                    maxFontSizeMultiplier={1.0}
+                                                    style={[styles.reasonChipText, isSelected && styles.reasonChipTextSelected]}
+                                                >
                                                     {r}
                                                 </Text>
                                             </Pressable>
@@ -384,13 +446,22 @@ export function VoidScreen({
                                     key="close-app-button"
                                     onPress={handleClose}
                                     activeOpacity={0.85}
-                                    style={styles.primaryButton}
+                                    style={[styles.primaryButton, isCompactHeight && { minHeight: 52, paddingVertical: 14 }]}
                                     accessibilityRole="button"
                                     accessibilityLabel="Close the app"
                                     disabled={!buttonsUnlocked}
                                 >
                                     <VoidIcon name="home" size={16} color={VOID_BLACK} />
-                                    <Text style={styles.primaryButtonText}>Close the app</Text>
+                                    <Text
+                                        allowFontScaling={false}
+                                        numberOfLines={1}
+                                        adjustsFontSizeToFit
+                                        minimumFontScale={0.85}
+                                        maxFontSizeMultiplier={1.0}
+                                        style={styles.primaryButtonText}
+                                    >
+                                        Close the app
+                                    </Text>
                                 </TouchableOpacity>
                             );
 
@@ -400,6 +471,7 @@ export function VoidScreen({
                                     label={sliderText}
                                     disabled={!buttonsUnlocked || passButtonDisabled}
                                     hapticEnabled={hapticEnabled}
+                                    completionHoldMs={isMessageSomeoneSelected ? 0 : undefined}
                                     onConfirm={handlePass}
                                     onDisabledPress={() => {
                                         if (isIntentionMissing) {
@@ -447,7 +519,8 @@ export function VoidScreen({
                             );
                         })()}
                     </View>
-                </View>
+                </Animated.View>
+                <EnjoyTheLoopOverlay animatedStyle={loopTextStyle} />
             </Animated.View>
         </View>
     );
@@ -481,54 +554,62 @@ const styles = StyleSheet.create({
         gap: 14,
     },
     statText: {
+        width: '100%',
         color: VOID_SILVER,
         fontFamily: Design.fonts.semibold,
         fontSize: 35,
-        lineHeight: 42,
-        letterSpacing: -1.25,
+        lineHeight: 44,
+        letterSpacing: -0.9,
         textAlign: 'center',
+        includeFontPadding: false,
     },
     appNameHighlight: {
         color: VOID_SILVER,
         fontFamily: Design.fonts.bold,
     },
     subheadingText: {
+        width: '100%',
         color: VOID_TEXT_MUTED,
         fontFamily: Design.fonts.regular,
         fontSize: 16,
         lineHeight: 24,
         letterSpacing: -0.2,
         textAlign: 'center',
-        paddingHorizontal: 20,
+        paddingHorizontal: 12,
+        includeFontPadding: false,
     },
     reasonContainer: {
         width: '100%',
-        maxWidth: 340,
+        maxWidth: 360,
         alignSelf: 'center',
         alignItems: 'center',
         gap: 10,
         marginBottom: 6,
     },
     reasonPromptTitle: {
+        width: '100%',
         color: VOID_TEXT_MUTED,
         fontSize: 14,
         fontFamily: Design.fonts.medium,
-        letterSpacing: -0.2,
+        letterSpacing: -0.1,
         textAlign: 'center',
+        includeFontPadding: false,
     },
     reasonChipsWrap: {
+        width: '100%',
         flexDirection: 'row',
         flexWrap: 'wrap',
         justifyContent: 'center',
         gap: 8,
     },
     reasonChip: {
-        paddingHorizontal: 13,
-        paddingVertical: 8,
+        maxWidth: '100%',
+        paddingHorizontal: 12,
+        paddingVertical: 7,
         borderRadius: 18,
         backgroundColor: 'rgba(236, 240, 247, 0.04)',
         borderWidth: 1,
-        borderColor: 'rgba(242, 246, 252, 0.1)',
+        borderColor: 'rgba(242, 246, 252, 0.05)',
     },
     reasonChipSelected: {
         backgroundColor: 'rgba(242, 244, 248, 0.18)',
@@ -538,6 +619,7 @@ const styles = StyleSheet.create({
         color: VOID_TEXT_MUTED,
         fontSize: 12,
         fontFamily: Design.fonts.medium,
+        includeFontPadding: false,
     },
     reasonChipTextSelected: {
         color: VOID_SILVER,
@@ -580,7 +662,9 @@ const styles = StyleSheet.create({
         color: VOID_BLACK,
         fontFamily: Design.fonts.semibold,
         fontSize: 16,
-        letterSpacing: 0.2,
+        letterSpacing: 0.1,
+        includeFontPadding: false,
+        flexShrink: 1,
     },
     secondaryButton: {
         backgroundColor: 'rgba(236, 240, 247, 0.03)',
@@ -600,7 +684,7 @@ const styles = StyleSheet.create({
         backgroundColor: 'rgba(240, 244, 252, 0.06)',
     },
     secondaryButtonDisabled: {
-        borderColor: 'rgba(237, 241, 248, 0.08)',
+        borderColor: 'rgba(237, 241, 248, 0.045)',
     },
     secondaryButtonText: {
         color: VOID_TEXT_MUTED,

@@ -1,7 +1,8 @@
 import React, { useMemo, useEffect, useCallback, useState } from 'react';
 import { useLocalSearchParams, router } from 'expo-router';
-import { AppState, Alert } from 'react-native';
+import { AppState } from 'react-native';
 import { VoidScreen } from '../src/screens/VoidScreen';
+import { VoidDialogModal } from '../src/components/ui/VoidDialogModal';
 import { useVoidStore } from '../src/store/useVoidStore';
 import {
   handleDetoxClose,
@@ -10,11 +11,13 @@ import {
 } from '../src/services/detoxFlow';
 import { getTodayAttemptCount, getAttemptCountSince } from '../src/services/nativeVoid';
 import { clearDetoxDedupe } from '../src/services/appShield';
-import { isFocusScheduleActiveForApp } from '../src/types/void';
+import { getOpeningReasonRule, isFocusScheduleActiveForApp } from '../src/types/void';
 import { defaultEngine } from '../src/services/adaptiveInterventionEngine';
 import { isAppMatchingSelected } from '../src/services/installedApps';
 
 export default function DetoxModal() {
+  const [dialogState, setDialogState] = useState<{ title: string; body: string } | null>(null);
+
   const params = useLocalSearchParams<{
     targetPackageName?: string;
     targetAppName?: string;
@@ -55,12 +58,14 @@ export default function DetoxModal() {
   const _strictEnabled = useVoidStore((s) => s.settings.strictMode);
   const _perAppStrict = useVoidStore((s) => s.perAppStrictMode);
   const _perAppSleep = useVoidStore((s) => s.perAppSleepSchedule);
+  const _perAppFocusSchedule = useVoidStore((s) => s.perAppFocusSchedule);
+  const _perAppSleepConfig = useVoidStore((s) => s.perAppSleepConfig);
   const _focusSchedule = useVoidStore((s) => s.focusSchedule);
   const _protectedAppIds = useVoidStore((s) => s.selectedAppIds);
   const isStrictModeActive = useVoidStore((s) => s.isStrictModeActive);
   const strictMode = useMemo<boolean>(() => {
     return isStrictModeActive(targetPackageName);
-  }, [isStrictModeActive, targetPackageName, _strictEnabled, _perAppStrict, _perAppSleep, _focusSchedule, _protectedAppIds]);
+  }, [isStrictModeActive, targetPackageName, _strictEnabled, _perAppStrict, _perAppSleep, _perAppFocusSchedule, _perAppSleepConfig, _focusSchedule, _protectedAppIds]);
 
   const _globalShowDetails = useVoidStore((s) => s.settings.showAlternatives);
   const _perAppAlternatives = useVoidStore((s) => s.perAppAlternatives);
@@ -129,18 +134,26 @@ export default function DetoxModal() {
     }
 
     let prevAppState = AppState.currentState;
+    let bgResetTimer: ReturnType<typeof setTimeout> | null = null;
     const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && bgResetTimer) {
+        clearTimeout(bgResetTimer);
+        bgResetTimer = null;
+      }
       if (prevAppState === 'active' && nextState === 'background') {
         clearDetoxDedupe();
         useVoidStore.getState().clearInterceptedApp();
-        try {
-          router.replace('/(tabs)');
-        } catch {}
+        bgResetTimer = setTimeout(() => {
+          if (AppState.currentState !== 'active') {
+            try { router.replace('/(tabs)'); } catch {}
+          }
+        }, 250);
       }
       prevAppState = nextState;
     });
 
     return () => {
+      if (bgResetTimer) clearTimeout(bgResetTimer);
       subscription.remove();
     };
   }, [targetPackageName, targetAppName, setInterceptedApp]);
@@ -222,16 +235,17 @@ export default function DetoxModal() {
     // Strict bypass prevention: if 4+ openings in last 30 minutes, intention selection is mandatory
     if (currentOpens30m >= 4 && (!reason || !reason.trim())) {
       setTimeout(() => {
-        Alert.alert(
-          'Intention Selection Required',
-          'You have opened this app 4 or more times in the last 30 minutes. Please select what you are here to do to continue.',
-          [{ text: 'Got it' }]
-        );
+        setDialogState({
+          title: 'Intention Selection Required',
+          body: 'You have opened this app 4 or more times in the last 30 minutes. Please select what you are here to do to continue.',
+        });
       }, 50);
       return false;
     }
 
-    const isMessageSomeone = (reason || '').trim().toLowerCase().includes('message');
+    const reasonRule = getOpeningReasonRule(reason, useVoidStore.getState().settings.openingReasonRules);
+    const isNonBlockingReason = reasonRule.mode === 'non_blocking';
+    const isMessageSomeone = !isNonBlockingReason && (reason || '').trim().toLowerCase().includes('message');
     const effectiveDuration = isMessageSomeone ? 1 : passDurationMinutes;
 
     const ok = await handleDetoxPass(targetPackageName, reason);
@@ -250,7 +264,7 @@ export default function DetoxModal() {
       interventionLevel,
       dismissed: false,
       continued: ok,
-      passRequested: !isMessageSomeone,
+      passRequested: !isMessageSomeone && (!isNonBlockingReason || reasonRule.consumePass === true),
       passDurationMinutes: effectiveDuration,
       passExpired: false,
       passExtendedCount: sessionState?.extensionCount || 0,
@@ -262,11 +276,10 @@ export default function DetoxModal() {
 
     if (!ok) {
       setTimeout(() => {
-        Alert.alert(
-          'No passes remaining',
-          'You\'ve used all passes for today. This is part of the structure.\n\nClose the app or take one of the mindful alternatives.',
-          [{ text: 'Got it' }]
-        );
+        setDialogState({
+          title: 'No passes remaining',
+          body: 'You\'ve used all passes for today. This is part of the structure.\n\nClose the app or take one of the mindful alternatives.',
+        });
       }, 50);
     }
     return ok;
@@ -284,11 +297,10 @@ export default function DetoxModal() {
     const ok = await handleDetoxPass(targetPackageName);
     if (!ok) {
       setTimeout(() => {
-        Alert.alert(
-          'Cannot extend session',
-          'No passes remaining or Strict Mode is active.',
-          [{ text: 'Got it' }]
-        );
+        setDialogState({
+          title: 'Cannot extend session',
+          body: 'No passes remaining or Strict Mode is active.',
+        });
       }, 50);
       return;
     }
@@ -353,27 +365,36 @@ export default function DetoxModal() {
   }
 
   return (
-    <VoidScreen
-      key={`${targetPackageName}-${isPassExpired}`}
-      isPassExpired={isPassExpired}
-      isNewOpen={true}
-      packageName={targetPackageName}
-      appName={targetAppName}
-      openCount={displayedOpenCount}
-      opensIn30Min={opens30MinState}
-      opensIn20Min={opens20MinState}
-      passDurationMinutes={passDurationMinutes}
-      breathingSeconds={breathingSeconds}
-      passesRemaining={passesRemaining}
-      strictMode={strictMode}
-      showAlternatives={showAlternatives}
-      hapticEnabled={hapticEnabled}
-      interventionLevel={interventionLevel}
-      extensionCount={sessionState?.extensionCount || 0}
-      onCloseApp={onCloseApp}
-      onGrantPass={handleGrantPass}
-      onExtendSession={handleExtend}
-      onBreathingComplete={onBreathingComplete}
-    />
+    <>
+      <VoidScreen
+        key={`${targetPackageName}-${isPassExpired}`}
+        isPassExpired={isPassExpired}
+        isNewOpen={true}
+        packageName={targetPackageName}
+        appName={targetAppName}
+        openCount={displayedOpenCount}
+        opensIn30Min={opens30MinState}
+        opensIn20Min={opens20MinState}
+        passDurationMinutes={passDurationMinutes}
+        breathingSeconds={breathingSeconds}
+        passesRemaining={passesRemaining}
+        strictMode={strictMode}
+        showAlternatives={showAlternatives}
+        hapticEnabled={hapticEnabled}
+        interventionLevel={interventionLevel}
+        extensionCount={sessionState?.extensionCount || 0}
+        onCloseApp={onCloseApp}
+        onGrantPass={handleGrantPass}
+        onExtendSession={handleExtend}
+        onBreathingComplete={onBreathingComplete}
+      />
+      <VoidDialogModal
+        visible={!!dialogState}
+        title={dialogState?.title ?? ''}
+        body={dialogState?.body ?? ''}
+        onDismiss={() => setDialogState(null)}
+        actions={[{ label: 'Got it', tone: 'primary', onPress: () => setDialogState(null) }]}
+      />
+    </>
   );
 }

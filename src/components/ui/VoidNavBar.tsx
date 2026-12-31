@@ -26,9 +26,9 @@ export interface VoidNavBarProps {
   blurTarget?: React.RefObject<View | null>;
 }
 
-// Easy ease cubic bezier curve (standard easy-ease / CSS ease)
-const EASY_EASE = Easing.bezier(0.25, 0.1, 0.25, 1.0);
-const ANIMATION_DURATION = 280;
+// Calm ease-out curve matching tab transitions and Toggle vibe
+const EASY_EASE = Easing.bezier(0.22, 1, 0.36, 1.0);
+const ANIMATION_DURATION = 320;
 
 // Dimensions matching the reference capsule specifications
 const PILL_WIDTH = 292;
@@ -205,15 +205,15 @@ export const VoidNavBar: React.FC<VoidNavBarProps> = ({
 
   useEffect(() => {
     if (isNavBarVisible) {
-      // Reveal: smooth fade in with subtle upward settle and micro-scale
-      navBarOpacity.value = withTiming(1, { duration: 280, easing: EASY_EASE });
-      navBarTranslateY.value = withTiming(0, { duration: 280, easing: EASY_EASE });
-      navBarScale.value = withTiming(1, { duration: 280, easing: EASY_EASE });
+      // Reveal: calm, unhurried fade in with subtle upward settle
+      navBarOpacity.value = withTiming(1, { duration: 420, easing: EASY_EASE });
+      navBarTranslateY.value = withTiming(0, { duration: 420, easing: EASY_EASE });
+      navBarScale.value = withTiming(1, { duration: 420, easing: EASY_EASE });
     } else {
-      // Fade: smooth fade out with subtle downward dissolve
-      navBarOpacity.value = withTiming(0, { duration: 220, easing: EASY_EASE });
-      navBarTranslateY.value = withTiming(8, { duration: 220, easing: EASY_EASE });
-      navBarScale.value = withTiming(0.96, { duration: 220, easing: EASY_EASE });
+      // Fade: calm fade out with subtle downward dissolve
+      navBarOpacity.value = withTiming(0, { duration: 360, easing: EASY_EASE });
+      navBarTranslateY.value = withTiming(10, { duration: 360, easing: EASY_EASE });
+      navBarScale.value = withTiming(0.97, { duration: 360, easing: EASY_EASE });
     }
   }, [isNavBarVisible, navBarOpacity, navBarTranslateY, navBarScale]);
 
@@ -300,14 +300,14 @@ export const VoidNavBar: React.FC<VoidNavBarProps> = ({
               <RadialGradient
                 id="tabHaloGlow"
                 cx="50%"
-                cy="42%"
-                rx="48%"
-                ry="55%"
+                cy="50%"
+                rx="46%"
+                ry="46%"
               >
                 {/* Subtle soft cool luminance matching Void palette */}
-                <Stop offset="0%" stopColor="#8FA0FF" stopOpacity="0.14" />
-                <Stop offset="35%" stopColor="#8FA0FF" stopOpacity="0.06" />
-                <Stop offset="70%" stopColor="#8FA0FF" stopOpacity="0.015" />
+                <Stop offset="0%" stopColor="#8FA0FF" stopOpacity="0.065" />
+                <Stop offset="35%" stopColor="#8FA0FF" stopOpacity="0.025" />
+                <Stop offset="70%" stopColor="#8FA0FF" stopOpacity="0.005" />
                 <Stop offset="100%" stopColor="#8FA0FF" stopOpacity="0.0" />
               </RadialGradient>
             </Defs>

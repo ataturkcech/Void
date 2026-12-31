@@ -3,7 +3,6 @@ import {
   View,
   Text,
   StyleSheet,
-  Alert,
   Pressable,
   TouchableOpacity,
   Platform,
@@ -21,7 +20,6 @@ import Animated, {
 import {
   ChevronLeft,
   ChevronRight,
-  Lock,
   Wind,
   Clock3,
   Target,
@@ -34,6 +32,7 @@ import {
   Smartphone,
   Settings2,
   Info,
+  HelpCircle,
   Calendar,
   Layers,
   ExternalLink,
@@ -42,10 +41,13 @@ import {
   Search,
   X,
   Sparkles,
+  SlidersHorizontal,
+  RotateCcw,
 } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
 import { Screen } from '../../src/components/ui/Screen';
 import { Toggle } from '../../src/components/ui/Toggle';
+import { VoidDialogModal, type VoidDialogAction } from '../../src/components/ui/VoidDialogModal';
 import { Design } from '../../src/theme/design';
 import { useVoidStore } from '../../src/store/useVoidStore';
 import {
@@ -57,6 +59,12 @@ import { ActiveDaysPickerModal } from '../../src/components/ui/ActiveDaysPickerM
 import { PerAppPassPickerModal } from '../../src/components/ui/PerAppPassPickerModal';
 import { PerAppDurationPickerModal } from '../../src/components/ui/PerAppDurationPickerModal';
 import { CustomOpeningReasonsModal } from '../../src/components/ui/CustomOpeningReasonsModal';
+import {
+  DEFAULT_OPENING_REASON_RULES,
+  getOpeningReasonRule,
+  type OpeningReasonRule,
+} from '../../src/types/void';
+import { SettingsGuideModal } from '../../src/components/ui/SettingsGuideModal';
 import {
   checkAllPermissions,
   setupAppStateListener,
@@ -70,9 +78,15 @@ import {
   openShortcutsApp,
   getIOSDetoxSetupInstructions,
 } from '../../src/services/iosScreenTime';
+import {
+  getDeviceOemInfo,
+  openOemAutostartSettings,
+  openBackgroundPopupSettings,
+  type DeviceOemInfo,
+} from '../../src/services/nativeVoid';
 import { useScrollNavBar } from '../../src/hooks/useScrollNavBar';
 
-type SubSection = 'focusSchedule' | 'sleepSchedule' | 'system';
+type SubSection = 'focusSchedule' | 'sleepSchedule' | 'system' | 'openingReasons';
 
 type PickerConfig = {
   type:
@@ -83,7 +97,9 @@ type PickerConfig = {
     | 'endHour'
     | 'sleepStartHour'
     | 'sleepEndHour'
-    | 'antiScrollMaxCount';
+    | 'antiScrollMaxCount'
+    | 'reasonExtendMinutes';
+  reason?: string;
   title: string;
   subtitle: string;
   unit: PickerUnit;
@@ -211,6 +227,19 @@ export default function SettingsScreen() {
   const [perAppPassModalVisible, setPerAppPassModalVisible] = useState(false);
   const [perAppDurationModalVisible, setPerAppDurationModalVisible] = useState(false);
   const [reasonsModalVisible, setReasonsModalVisible] = useState(false);
+  const [guideVisible, setGuideVisible] = useState(false);
+  const [oemInfo, setOemInfo] = useState<DeviceOemInfo | null>(null);
+
+  const nonBlockingReasonsCount = useMemo(() => {
+    const reasons = settings.customOpeningReasons || [
+      'Message someone',
+      'Post something',
+      'Check something specific',
+      'Just checking',
+    ];
+    const rules = settings.openingReasonRules ?? DEFAULT_OPENING_REASON_RULES;
+    return reasons.filter((r) => getOpeningReasonRule(r, rules).mode === 'non_blocking').length;
+  }, [settings.customOpeningReasons, settings.openingReasonRules]);
 
   const perAppDurations = useVoidStore((s) => s.perAppDurations ?? {});
   const customDurationsCount = Object.keys(perAppDurations).filter((pkg) =>
@@ -225,20 +254,26 @@ export default function SettingsScreen() {
   const screenFade = useSharedValue(1);
   const screenSlide = useSharedValue(0);
 
+  const [dialogState, setDialogState] = useState<{
+    title: string;
+    body: string;
+    actions: VoidDialogAction[];
+  } | null>(null);
+
   const openSubSection = useCallback((key: SubSection) => {
     screenFade.value = 0;
-    screenSlide.value = 16;
+    screenSlide.value = 8;
     setActiveSubSection(key);
-    screenFade.value = withTiming(1, { duration: 220, easing: easyEase });
-    screenSlide.value = withTiming(0, { duration: 220, easing: easyEase });
+    screenFade.value = withTiming(1, { duration: 300, easing: Easing.bezier(0.22, 1, 0.36, 1.0) });
+    screenSlide.value = withTiming(0, { duration: 300, easing: Easing.bezier(0.22, 1, 0.36, 1.0) });
   }, [screenFade, screenSlide]);
 
   const handleBackToSettings = useCallback(() => {
     screenFade.value = 0;
-    screenSlide.value = -16;
+    screenSlide.value = -8;
     setActiveSubSection(null);
-    screenFade.value = withTiming(1, { duration: 220, easing: easyEase });
-    screenSlide.value = withTiming(0, { duration: 220, easing: easyEase });
+    screenFade.value = withTiming(1, { duration: 300, easing: Easing.bezier(0.22, 1, 0.36, 1.0) });
+    screenSlide.value = withTiming(0, { duration: 300, easing: Easing.bezier(0.22, 1, 0.36, 1.0) });
   }, [screenFade, screenSlide]);
 
   // Handle Android hardware back button
@@ -269,11 +304,15 @@ export default function SettingsScreen() {
   };
 
   const refreshPerms = useCallback(async () => {
-    const perms = await checkAllPermissions();
+    const [perms, oem] = await Promise.all([
+      checkAllPermissions(),
+      getDeviceOemInfo(),
+    ]);
     updatePermissionStatus('usageStats', perms.usageStats);
     updatePermissionStatus('overlay', perms.overlay);
     updatePermissionStatus('accessibility', perms.accessibility);
     updatePermissionStatus('notifications', perms.notifications);
+    setOemInfo(oem);
   }, [updatePermissionStatus]);
 
   useEffect(() => {
@@ -283,6 +322,7 @@ export default function SettingsScreen() {
       updatePermissionStatus('overlay', perms.overlay);
       updatePermissionStatus('accessibility', perms.accessibility);
       updatePermissionStatus('notifications', perms.notifications);
+      void getDeviceOemInfo().then((oem) => setOemInfo(oem)).catch(() => {});
     });
     return cleanup;
   }, [refreshPerms, updatePermissionStatus]);
@@ -307,6 +347,18 @@ export default function SettingsScreen() {
       updateFocusSchedule({ sleepEndHour: newValue, sleepEndMinute: minuteValue ?? 0 });
     } else if (type === 'antiScrollMaxCount') {
       updateSettings({ antiScrollMaxCount: newValue });
+    } else if (type === 'reasonExtendMinutes' && activePicker.reason) {
+      const currentRules = settings.openingReasonRules ?? DEFAULT_OPENING_REASON_RULES;
+      const current = getOpeningReasonRule(activePicker.reason, currentRules);
+      updateSettings({
+        openingReasonRules: {
+          ...currentRules,
+          [activePicker.reason]: {
+            ...current,
+            extendMinutes: newValue,
+          },
+        },
+      });
     }
   };
 
@@ -407,17 +459,6 @@ export default function SettingsScreen() {
                     presets: [12, 17, 18, 20, 22, 23],
                   })
                 }
-              />
-              <SettingsItem
-                icon={Layers}
-                label="Target apps"
-                value={
-                  !focusSchedule.appIds || focusSchedule.appIds.length === 0
-                    ? 'All protected apps'
-                    : `${focusSchedule.appIds.length} app${focusSchedule.appIds.length > 1 ? 's' : ''}`
-                }
-                chevron
-                onPress={() => setAppPickerVisible(true)}
                 isLast
               />
             </SettingsGroup>
@@ -556,6 +597,38 @@ export default function SettingsScreen() {
                   chevron
                   onPress={openOverlaySettingsDirect}
                 />
+                {oemInfo?.isXiaomi && (
+                  <SettingsItem
+                    icon={oemInfo.hasBackgroundPopupPermission ? CheckCircle2 : AlertTriangle}
+                    iconColor={oemInfo.hasBackgroundPopupPermission ? '#FCFBFD' : '#A6A1A1'}
+                    label="Background pop-up windows"
+                    value={permStatusLabel(oemInfo.hasBackgroundPopupPermission)}
+                    chevron
+                    onPress={() => void openBackgroundPopupSettings()}
+                  />
+                )}
+                <SettingsItem
+                  icon={
+                    oemInfo == null || oemInfo.isIgnoringBatteryOptimizations
+                      ? CheckCircle2
+                      : AlertTriangle
+                  }
+                  iconColor={
+                    oemInfo == null || oemInfo.isIgnoringBatteryOptimizations
+                      ? '#FCFBFD'
+                      : '#A6A1A1'
+                  }
+                  label="Battery & autostart"
+                  value={
+                    oemInfo == null
+                      ? 'Configure'
+                      : oemInfo.isIgnoringBatteryOptimizations
+                      ? 'Unrestricted'
+                      : 'Restricted'
+                  }
+                  chevron
+                  onPress={() => void openOemAutostartSettings()}
+                />
                 <SettingsItem
                   icon={ExternalLink}
                   label="Android app settings"
@@ -579,14 +652,21 @@ export default function SettingsScreen() {
                   value="View"
                   chevron
                   onPress={() => {
-                    Alert.alert(
-                      'iOS Detox Setup Guide',
-                      getIOSDetoxSetupInstructions('your apps'),
-                      [
-                        { text: 'Open Shortcuts', onPress: () => void openShortcutsApp() },
-                        { text: 'Close', style: 'cancel' },
-                      ]
-                    );
+                    setDialogState({
+                      title: 'iOS Detox Setup Guide',
+                      body: getIOSDetoxSetupInstructions('your apps'),
+                      actions: [
+                        { label: 'Close', tone: 'cancel', onPress: () => setDialogState(null) },
+                        {
+                          label: 'Open Shortcuts',
+                          tone: 'primary',
+                          onPress: () => {
+                            setDialogState(null);
+                            void openShortcutsApp();
+                          },
+                        },
+                      ],
+                    });
                   }}
                 />
                 <SettingsItem
@@ -613,6 +693,116 @@ export default function SettingsScreen() {
           </View>
         );
 
+      case 'openingReasons': {
+        const reasonsList = settings.customOpeningReasons || [
+          'Message someone',
+          'Post something',
+          'Check something specific',
+          'Just checking',
+        ];
+        const rulesMap = settings.openingReasonRules ?? DEFAULT_OPENING_REASON_RULES;
+        const updateReasonRule = (reason: string, patch: Partial<OpeningReasonRule>) => {
+          const current = getOpeningReasonRule(reason, rulesMap);
+          updateSettings({
+            openingReasonRules: {
+              ...rulesMap,
+              [reason]: { ...current, ...patch },
+            },
+          });
+        };
+
+        return (
+          <View style={styles.subScreenWrapper}>
+            <View style={styles.navBar}>
+              <Pressable
+                onPress={handleBackToSettings}
+                style={({ pressed }) => [styles.backCircle, pressed && styles.backCirclePressed]}
+                hitSlop={12}
+                accessibilityLabel="Back to settings"
+              >
+                <ChevronLeft size={20} color="#D0D4DC" strokeWidth={2.2} />
+              </Pressable>
+              <Text style={styles.navBarTitle}>Opening reasons</Text>
+              <Pressable
+                onPress={() => updateSettings({ openingReasonRules: DEFAULT_OPENING_REASON_RULES })}
+                style={({ pressed }) => [styles.infoCircle, pressed && styles.infoCirclePressed]}
+                hitSlop={12}
+                accessibilityLabel="Reset opening reason rules"
+              >
+                <RotateCcw size={16} color="#A6A1A1" strokeWidth={2} />
+              </Pressable>
+            </View>
+
+            {reasonsList.map((reason) => {
+              const rule = getOpeningReasonRule(reason, rulesMap);
+              const isNonBlocking = rule.mode === 'non_blocking';
+              return (
+                <SettingsGroup key={reason} title={reason}>
+                  <SettingsItem
+                    icon={SlidersHorizontal}
+                    label="Hover warning mode"
+                    right={
+                      <Toggle
+                        value={isNonBlocking}
+                        onValueChange={(enabled) =>
+                          updateReasonRule(reason, {
+                            mode: enabled ? 'non_blocking' : 'standard',
+                            extendMinutes: rule.extendMinutes > 0 ? rule.extendMinutes : 5,
+                            consumePass: enabled ? false : true,
+                          })
+                        }
+                      />
+                    }
+                    isLast={!isNonBlocking}
+                  />
+                  {isNonBlocking && (
+                    <>
+                      <SettingsItem
+                        icon={Clock3}
+                        label="Extra time on tap"
+                        value={`+${rule.extendMinutes}m`}
+                        chevron
+                        onPress={() =>
+                          setActivePicker({
+                            type: 'reasonExtendMinutes',
+                            reason,
+                            title: reason,
+                            subtitle: 'Extra minutes added when tapping the top hover pill',
+                            unit: 'minutes',
+                            value: rule.extendMinutes,
+                            min: 5,
+                            max: 60,
+                            step: 5,
+                            presets: [5, 10, 15, 20, 30],
+                          })
+                        }
+                      />
+                      <SettingsItem
+                        icon={Target}
+                        label="Use a daily pass"
+                        right={
+                          <Toggle
+                            value={rule.consumePass === true}
+                            onValueChange={(v) => updateReasonRule(reason, { consumePass: v })}
+                          />
+                        }
+                        isLast
+                      />
+                    </>
+                  )}
+                </SettingsGroup>
+              );
+            })}
+
+            <View style={styles.helperBox}>
+              <Text style={styles.helperText}>
+                Hover warning mode keeps the app open without closing or blocking it, and shows a compact top pill when time expires so you can add +5m or more.
+              </Text>
+            </View>
+          </View>
+        );
+      }
+
       default:
         return null;
     }
@@ -622,10 +812,6 @@ export default function SettingsScreen() {
   /* Main Settings View (Matching Reference 2 Layout & Interaction)             */
   /* -------------------------------------------------------------------------- */
 
-  const showProtection =
-    matchesSearch('protection') ||
-    matchesSearch('strict');
-
   const showPauses =
     matchesSearch('pause') ||
     matchesSearch('session') ||
@@ -634,7 +820,9 @@ export default function SettingsScreen() {
     matchesSearch('limit') ||
     matchesSearch('reason') ||
     matchesSearch('opening') ||
-    matchesSearch('details');
+    matchesSearch('details') ||
+    matchesSearch('hover') ||
+    matchesSearch('post');
 
   const showAutomation =
     matchesSearch('automation') ||
@@ -648,6 +836,9 @@ export default function SettingsScreen() {
     matchesSearch('haptic') ||
     matchesSearch('permission') ||
     matchesSearch('system') ||
+    matchesSearch('guide') ||
+    matchesSearch('how') ||
+    matchesSearch('help') ||
     matchesSearch('about');
 
   return (
@@ -681,43 +872,7 @@ export default function SettingsScreen() {
               )}
             </View>
 
-            {/* 1. Protection & Core Shielding */}
-            {showProtection && (
-              <SettingsGroup title="Protection">
-                {matchesSearch('strict') && (
-                  <SettingsItem
-                    icon={Lock}
-                    label="Strict mode"
-                    right={
-                      <Toggle
-                        value={settings.strictMode}
-                        onValueChange={(v) => {
-                          if (v) {
-                            Alert.alert(
-                              'Enable Strict Mode?',
-                              'In Strict Mode, temporary passes and extensions are completely disabled. You can only step back and close the app.',
-                              [
-                                { text: 'Cancel', style: 'cancel' },
-                                {
-                                  text: 'Enable',
-                                  style: 'destructive',
-                                  onPress: () => updateSettings({ strictMode: true }),
-                                },
-                              ]
-                            );
-                          } else {
-                            updateSettings({ strictMode: false });
-                          }
-                        }}
-                      />
-                    }
-                    isLast
-                  />
-                )}
-              </SettingsGroup>
-            )}
-
-            {/* 2. Pauses & Sessions */}
+            {/* 1. Pauses & Sessions */}
             {showPauses && (
               <SettingsGroup title="Pauses & Sessions">
                 {matchesSearch('pause') && (
@@ -747,7 +902,7 @@ export default function SettingsScreen() {
                     label="Session duration"
                     right={
                       <Toggle
-                        value={settings.sessionDurationEnabled !== false}
+                        value={settings.sessionDurationEnabled === true}
                         onValueChange={(v) => updateSettings({ sessionDurationEnabled: v })}
                       />
                     }
@@ -759,7 +914,7 @@ export default function SettingsScreen() {
                     label="Daily pass limit"
                     right={
                       <Toggle
-                        value={settings.dailyPassLimitEnabled !== false}
+                        value={settings.dailyPassLimitEnabled === true}
                         onValueChange={(v) => updateSettings({ dailyPassLimitEnabled: v })}
                       />
                     }
@@ -772,6 +927,15 @@ export default function SettingsScreen() {
                     value={`${(settings.customOpeningReasons || ['Message someone', 'Post something', 'Check something specific', 'Just checking']).length} reasons`}
                     chevron
                     onPress={() => setReasonsModalVisible(true)}
+                  />
+                )}
+                {(matchesSearch('reason') || matchesSearch('opening') || matchesSearch('hover') || matchesSearch('post')) && (
+                  <SettingsItem
+                    icon={SlidersHorizontal}
+                    label="Opening reasons settings"
+                    value={nonBlockingReasonsCount > 0 ? `${nonBlockingReasonsCount} hover` : 'Standard'}
+                    chevron
+                    onPress={() => openSubSection('openingReasons')}
                   />
                 )}
                 {(matchesSearch('opening') || matchesSearch('details') || matchesSearch('reason')) && (
@@ -809,26 +973,24 @@ export default function SettingsScreen() {
                   <SettingsItem
                     icon={Briefcase}
                     label="Focus schedule"
-                    value={
-                      focusSchedule.enabled
-                        ? `${formatTime(focusSchedule.startHour, focusSchedule.startMinute ?? 0)} - ${formatTime(focusSchedule.endHour, focusSchedule.endMinute ?? 0)}`
-                        : 'Off'
+                    right={
+                      <Toggle
+                        value={focusSchedule.enabled}
+                        onValueChange={(v) => updateFocusSchedule({ enabled: v })}
+                      />
                     }
-                    chevron
-                    onPress={() => openSubSection('focusSchedule')}
                   />
                 )}
                 {matchesSearch('sleep') && (
                   <SettingsItem
                     icon={Moon}
                     label="Sleep schedule"
-                    value={
-                      focusSchedule.sleepEnabled
-                        ? `${formatTime(focusSchedule.sleepStartHour ?? 22, focusSchedule.sleepStartMinute ?? 0)} - ${formatTime(focusSchedule.sleepEndHour ?? 7, focusSchedule.sleepEndMinute ?? 0)}`
-                        : 'Off'
+                    right={
+                      <Toggle
+                        value={!!focusSchedule.sleepEnabled}
+                        onValueChange={(v) => updateFocusSchedule({ sleepEnabled: v })}
+                      />
                     }
-                    chevron
-                    onPress={() => openSubSection('sleepSchedule')}
                     isLast
                   />
                 )}
@@ -859,18 +1021,29 @@ export default function SettingsScreen() {
                     onPress={() => openSubSection('system')}
                   />
                 )}
+                {(matchesSearch('guide') || matchesSearch('how') || matchesSearch('help')) && (
+                  <SettingsItem
+                    icon={HelpCircle}
+                    label="Settings guide"
+                    value="How Void works"
+                    chevron
+                    onPress={() => setGuideVisible(true)}
+                  />
+                )}
                 {matchesSearch('about') && (
                   <SettingsItem
                     icon={Info}
                     label="About Void"
-                    value="v2.0.0"
+                    value="v2.1.0"
                     chevron
                     onPress={() =>
-                      Alert.alert(
-                        'Void',
-                        'Version 2.0.0\n\nPure on-device mindful digital boundary engine.\nZero analytics tracking, zero cloud data transfer.',
-                        [{ text: 'Done' }]
-                      )
+                      setDialogState({
+                        title: 'Void',
+                        body: 'Version 2.1.0\n\nPure on-device mindful digital boundary engine.\nOpen counts and usage patterns are analyzed locally on your phone — zero cloud data transfer.',
+                        actions: [
+                          { label: 'Done', tone: 'primary', onPress: () => setDialogState(null) },
+                        ],
+                      })
                     }
                     isLast
                   />
@@ -936,6 +1109,19 @@ export default function SettingsScreen() {
         visible={reasonsModalVisible}
         onClose={() => setReasonsModalVisible(false)}
       />
+
+      <SettingsGuideModal
+        visible={guideVisible}
+        onClose={() => setGuideVisible(false)}
+      />
+
+      <VoidDialogModal
+        visible={!!dialogState}
+        title={dialogState?.title ?? ''}
+        body={dialogState?.body ?? ''}
+        actions={dialogState?.actions ?? []}
+        onDismiss={() => setDialogState(null)}
+      />
     </Screen>
   );
 }
@@ -984,7 +1170,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     backgroundColor: '#1E1E1E',
     borderWidth: 1,
-    borderColor: 'rgba(242, 244, 248, 0.12)',
+    borderColor: 'rgba(242, 244, 248, 0.055)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -997,7 +1183,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     backgroundColor: '#1E1E1E',
     borderWidth: 1,
-    borderColor: 'rgba(242, 244, 248, 0.12)',
+    borderColor: 'rgba(242, 244, 248, 0.055)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1012,7 +1198,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#161616',
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: 'rgba(242, 244, 248, 0.08)',
+    borderColor: 'rgba(242, 244, 248, 0.045)',
     paddingHorizontal: 12,
     height: 42,
     marginBottom: 20,
@@ -1045,7 +1231,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#161616',
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: 'rgba(242, 244, 248, 0.08)',
+    borderColor: 'rgba(242, 244, 248, 0.045)',
     overflow: 'hidden',
     position: 'relative',
   },

@@ -1,4 +1,4 @@
-package com.ataturkcech.xvoid;
+package com.voiddetox.app;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;

@@ -100,12 +100,13 @@ half4 main(float2 fragCoord) {
   float2 lightDir = normalize(float2(-0.18 + driftX, -1.0 + driftY));
   float directional = clamp(dot(normalize(uv + float2(0.0, 0.0001)), lightDir) * 0.5 + 0.5, 0.0, 1.0);
 
-  // Top rim light (brighter at top, fading toward bottom per glass physics)
-  float topRim = smoothstep(0.55, -0.85, uv.y) * 0.72 + 0.28;
+  // Top rim light (gentle whisper-subtle hairline, attenuated at curved corners so no bright corners form)
+  float cornerSoften = 1.0 - 0.45 * smoothstep(0.55, 1.0, abs(uv.x));
+  float topRim = (smoothstep(0.65, -0.95, uv.y) * 0.35 + 0.15) * cornerSoften;
   float rimSharp = 1.0 - smoothstep(0.0, 1.6 + blurSpread * 1.4, -d);
 
   // Chromatic dispersion along the lens perimeter (RGB channel offset in px)
-  float chromaPx = u_chroma * 1.35;
+  float chromaPx = u_chroma * 1.1;
   float dR = sdRoundedBox(p - float2(chromaPx * 0.6, chromaPx * 0.35), halfSize, r);
   float dB = sdRoundedBox(p + float2(chromaPx * 0.6, chromaPx * 0.35), halfSize, r);
 
@@ -117,17 +118,17 @@ half4 main(float2 fragCoord) {
     bandR * 1.06,
     bandG * 1.0,
     bandB * 1.12
-  ) * u_chroma * 0.52 * (0.5 + 0.5 * directional);
+  ) * u_chroma * 0.22 * cornerSoften * (0.5 + 0.5 * directional);
 
   // Specular lens sheen + rim highlight
-  float specular = lensProfile * (0.10 + 0.14 * directional) * topRim;
-  float rimGlow = rimSharp * (0.24 * topRim + 0.06);
+  float specular = lensProfile * (0.045 + 0.055 * directional) * topRim;
+  float rimGlow = rimSharp * (0.075 * topRim + 0.02);
 
-  // Optional filled glass volume sheen (top-left light falloff)
+  // Optional filled glass volume sheen (subtle top falloff)
   float volumeSheen = 0.0;
   if (u_fill > 0.5) {
     float topGrad = smoothstep(0.95, -0.95, uv.y);
-    volumeSheen = topGrad * (0.055 + 0.025 * directional) * (0.55 + 0.45 * u_size);
+    volumeSheen = topGrad * (0.03 + 0.015 * directional) * (0.55 + 0.45 * u_size);
   }
 
   // Subtle anti-banding grain
@@ -322,6 +323,6 @@ const styles = StyleSheet.create({
   },
   fallbackRim: {
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.22)',
+    borderColor: 'rgba(255, 255, 255, 0.07)',
   },
 });

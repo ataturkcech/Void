@@ -1,4 +1,4 @@
-package com.ataturkcech.xvoid
+package com.voiddetox.app
 
 import android.app.Application
 import android.content.res.Configuration

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Void",
     "slug": "void-local-app",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "scheme": "void",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
@@ -12,7 +12,7 @@
     },
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.ataturkcech.xvoid",
+      "bundleIdentifier": "com.voiddetox.app",
       "buildNumber": "1",
       "infoPlist": {
         "LSApplicationQueriesSchemes": [
@@ -65,7 +65,7 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#070709"
       },
-      "package": "com.ataturkcech.xvoid",
+      "package": "com.voiddetox.app",
       "permissions": [
         "QUERY_ALL_PACKAGES"
       ]

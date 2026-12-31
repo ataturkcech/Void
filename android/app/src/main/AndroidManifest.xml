@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" package="com.ataturkcech.xvoid">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" package="com.voiddetox.app">
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
   <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
@@ -12,7 +12,7 @@
     <meta-data android:name="expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH" android:value="ALWAYS"/>
     <meta-data android:name="expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS" android:value="0"/>
     <service
-      android:name="com.ataturkcech.xvoid.VoidAccessibilityService"
+      android:name="com.voiddetox.app.VoidAccessibilityService"
       android:label="@string/accessibility_service_name"
       android:description="@string/accessibility_service_description"
       android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
@@ -27,7 +27,9 @@
         android:name="android.accessibilityservice"
         android:resource="@xml/accessibility_service_config"/>
     </service>
-    <service android:name=".VoidForegroundService" android:foregroundServiceType="specialUse" android:exported="false"/>
+    <service android:name=".VoidForegroundService" android:foregroundServiceType="specialUse" android:exported="false">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keep focus protection and app detox active across OS battery optimizers"/>
+    </service>
     <activity android:name=".MainActivity" android:label="@string/app_name" android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:exported="true" android:screenOrientation="portrait">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>

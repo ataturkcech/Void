@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { useVoidStore } from '../store/useVoidStore';
 import { isAppMatchingSelected, resolveCanonicalAppId } from './installedApps';
 import { openExternalApp } from './appLauncher';
+import { isIOSAntiScrollExpired, stopIOSAntiScrollCountdown } from './iosAntiScrollCountdown';
 
 const DETOX_ROUTE_DEDUPE_MS = 400;
 const MAX_URL_AGE_MS = 60000; // 60s validity for native intervention links
@@ -20,9 +21,10 @@ export type DetoxRouteParams = {
   isPassExpired?: string;
   isAntiScroll?: string;
   scrollCount?: string;
+  initialStep?: string;
 };
 
-export function parseInterceptUrl(url: string): { appId: string; appName?: string; ts?: number; isPassExpired?: boolean; isAntiScroll?: boolean; scrollCount?: number } | null {
+export function parseInterceptUrl(url: string): { appId: string; appName?: string; ts?: number; isPassExpired?: boolean; isAntiScroll?: boolean; scrollCount?: number; initialStep?: string } | null {
   const parsed = Linking.parse(url);
   const path = (parsed.path ?? (parsed as Record<string, unknown>).pathname as string | undefined ?? parsed.hostname ?? '').toLowerCase();
   const hostname = (parsed.hostname ?? '').toLowerCase();
@@ -80,13 +82,14 @@ export function parseInterceptUrl(url: string): { appId: string; appName?: strin
   const isAntiScroll = isAntiScrollPath || params.isAntiScroll === 'true' || params.antiScroll === 'true';
   const scrollCountStr = typeof params.scrollCount === 'string' ? params.scrollCount : undefined;
   const scrollCount = scrollCountStr ? parseInt(scrollCountStr, 10) : undefined;
+  const initialStep = typeof params.initialStep === 'string' ? params.initialStep : undefined;
 
   const tsStr = typeof params.ts === 'string' ? params.ts : undefined;
   const parsedTs = tsStr ? parseInt(tsStr, 10) : undefined;
   const ts = parsedTs && !isNaN(parsedTs) ? parsedTs : (Platform.OS === 'ios' ? Date.now() : undefined);
 
   if (!appId) return null;
-  return { appId, appName, ts, isPassExpired, isAntiScroll, scrollCount: scrollCount && !isNaN(scrollCount) ? scrollCount : undefined };
+  return { appId, appName, ts, isPassExpired, isAntiScroll, scrollCount: scrollCount && !isNaN(scrollCount) ? scrollCount : undefined, initialStep };
 }
 
 let lastProcessedTs: number = 0;
@@ -109,6 +112,7 @@ function prepareDetoxRoute(
   isPassExpired = false,
   isAntiScroll = false,
   scrollCount?: number,
+  initialStep?: string,
 ): DetoxRouteParams | null {
   if (!appId || typeof appId !== 'string' || appId.trim() === '') {
     return null;
@@ -156,6 +160,7 @@ function prepareDetoxRoute(
     ...(isPassExpired ? { isPassExpired: 'true' } : {}),
     ...(isAntiScroll ? { isAntiScroll: 'true' } : {}),
     ...(scrollCount !== undefined ? { scrollCount: String(scrollCount) } : {}),
+    ...(initialStep ? { initialStep } : {}),
   };
 }
 
@@ -196,23 +201,44 @@ export async function handleIncomingUrl(url: string): Promise<void> {
     return;
   }
 
+  const isNewNativeTimestamp = typeof parsed.ts === 'number' && parsed.ts !== lastProcessedTs;
   if (parsed.ts && parsed.ts === lastProcessedTs && (now - lastProcessedTs < 1500)) {
     return;
   }
   lastProcessedTs = parsed.ts ?? now;
 
-  // On iOS: if the app already has an active pass, open the target app directly without blocking
+  // On iOS: if the app already has an active pass, check if anti-scroll countdown expired first;
+  // otherwise open the target app directly without blocking
   if (Platform.OS === 'ios' && !parsed.isAntiScroll && !parsed.isPassExpired) {
     const store = useVoidStore.getState();
     const matchedAppId = isAppMatchingSelected(appId, store.selectedAppIds);
     if (matchedAppId && store.hasActivePass(matchedAppId)) {
+      if (store.settings.antiScrollEnabled !== false && (await isIOSAntiScrollExpired(matchedAppId))) {
+        await stopIOSAntiScrollCountdown(matchedAppId);
+        const expiredRoute = prepareDetoxRoute(
+          matchedAppId,
+          parsed.appName,
+          now,
+          true,
+          false,
+          true,
+        );
+        if (expiredRoute) {
+          router.replace({
+            pathname: '/anti-scroll',
+            params: expiredRoute,
+          });
+          return;
+        }
+      }
       await openExternalApp(matchedAppId);
       return;
     }
   }
 
-  // Deduplicate rapid repeat calls, but never block when switching between screens (detox, pass-expired, anti-scroll)
+  // Deduplicate rapid repeat calls without a fresh native timestamp, but never block new native launches
   if (
+    !isNewNativeTimestamp &&
     lastDetoxRoute &&
     lastDetoxRoute.appId === appId &&
     !!lastDetoxRoute.isPassExpired === !!parsed.isPassExpired &&
@@ -223,7 +249,7 @@ export async function handleIncomingUrl(url: string): Promise<void> {
   }
 
   const fromNative = true;
-  const routeParams = prepareDetoxRoute(appId, parsed.appName, now, fromNative, parsed.isPassExpired, parsed.isAntiScroll, parsed.scrollCount);
+  const routeParams = prepareDetoxRoute(appId, parsed.appName, now, fromNative, parsed.isPassExpired, parsed.isAntiScroll, parsed.scrollCount, parsed.initialStep);
   if (!routeParams) return;
 
   if (parsed.isAntiScroll) {

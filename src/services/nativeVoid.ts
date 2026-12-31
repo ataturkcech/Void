@@ -177,12 +177,32 @@ export async function handleBypassAction(
   targetPackageName: string,
   durationMinutes: number = 10,
   reason?: string,
+  options?: { nonBlocking?: boolean; extendMinutes?: number },
 ): Promise<void> {
   if (Platform.OS !== 'android') return;
   try {
     if (typeof targetPackageName !== 'string' || !targetPackageName) return;
     const safeMinutes = typeof durationMinutes === 'number' && Number.isFinite(durationMinutes) ? durationMinutes : 10;
     const durationMillis = safeMinutes * 60 * 1000;
+    if (
+      options?.nonBlocking &&
+      typeof VoidNativeModule?.handleNonBlockingBypassAction === 'function'
+    ) {
+      const safeExtendMinutes =
+        typeof options.extendMinutes === 'number' &&
+        Number.isFinite(options.extendMinutes) &&
+        options.extendMinutes > 0
+          ? options.extendMinutes
+          : 5;
+      const extendMillis = safeExtendMinutes * 60 * 1000;
+      await VoidNativeModule.handleNonBlockingBypassAction(
+        targetPackageName,
+        durationMillis,
+        reason ?? '',
+        extendMillis,
+      );
+      return;
+    }
     if (reason && typeof VoidNativeModule?.handleBypassActionWithReason === 'function') {
       await VoidNativeModule.handleBypassActionWithReason(targetPackageName, durationMillis, reason);
     } else if (typeof VoidNativeModule?.handleBypassAction === 'function') {
@@ -191,6 +211,57 @@ export async function handleBypassAction(
   } catch (error) {
     console.error('Error handling bypass:', error);
   }
+}
+
+export async function handleBypassActionWithAntiScrollSnooze(
+  targetPackageName: string,
+  durationMinutes: number = 5,
+): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    if (typeof targetPackageName !== 'string' || !targetPackageName) return;
+    const safeMinutes = typeof durationMinutes === 'number' && Number.isFinite(durationMinutes) ? durationMinutes : 5;
+    const durationMillis = safeMinutes * 60 * 1000;
+    if (typeof VoidNativeModule?.handleBypassActionWithAntiScrollSnooze === 'function') {
+      await VoidNativeModule.handleBypassActionWithAntiScrollSnooze(targetPackageName, durationMillis);
+    } else {
+      await handleBypassAction(targetPackageName, safeMinutes);
+      await setAntiScrollTimer(targetPackageName, safeMinutes);
+    }
+  } catch (error) {
+    console.error('Error handling bypass with anti-scroll snooze:', error);
+  }
+}
+
+export interface SyncInterventionLaunchParams {
+  route: 'detox' | 'pass-expired' | 'anti-scroll';
+  targetPackageName: string;
+  targetAppName: string;
+  isPassExpired: boolean;
+  isAntiScroll: boolean;
+  scrollCount?: number;
+}
+
+export function getSyncInterventionLaunchParams(): SyncInterventionLaunchParams | null {
+  if (Platform.OS !== 'android') return null;
+  try {
+    if (typeof VoidNativeModule?.getCurrentInterventionLaunchParams === 'function') {
+      const res = VoidNativeModule.getCurrentInterventionLaunchParams();
+      if (res && typeof res.targetPackageName === 'string' && res.targetPackageName.length > 0) {
+        return res as SyncInterventionLaunchParams;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+export function clearCurrentInterventionIntent(): void {
+  if (Platform.OS !== 'android') return;
+  try {
+    if (typeof VoidNativeModule?.clearCurrentInterventionIntent === 'function') {
+      VoidNativeModule.clearCurrentInterventionIntent();
+    }
+  } catch {}
 }
 
 export async function handleExitToHome(packageName?: string): Promise<void> {
@@ -474,6 +545,54 @@ export async function openOemAutostartSettings(): Promise<boolean> {
   try {
     if (typeof VoidNativeModule?.openOemAutostartSettings === 'function') {
       return (await VoidNativeModule.openOemAutostartSettings()) === true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export type DeviceOemInfo = {
+  manufacturer: string;
+  brand: string;
+  isXiaomi: boolean;
+  isSamsung: boolean;
+  isOppoFamily: boolean;
+  isVivo: boolean;
+  isHuawei: boolean;
+  hasBackgroundPopupPermission: boolean;
+  isIgnoringBatteryOptimizations: boolean;
+};
+
+export async function getDeviceOemInfo(): Promise<DeviceOemInfo | null> {
+  if (Platform.OS !== 'android') return null;
+  try {
+    if (typeof VoidNativeModule?.getDeviceOemInfo === 'function') {
+      return (await VoidNativeModule.getDeviceOemInfo()) ?? null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function hasBackgroundPopupPermission(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  try {
+    if (typeof VoidNativeModule?.hasBackgroundPopupPermission === 'function') {
+      return (await VoidNativeModule.hasBackgroundPopupPermission()) === true;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export async function openBackgroundPopupSettings(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  try {
+    if (typeof VoidNativeModule?.openBackgroundPopupSettings === 'function') {
+      return (await VoidNativeModule.openBackgroundPopupSettings()) === true;
     }
     return false;
   } catch {

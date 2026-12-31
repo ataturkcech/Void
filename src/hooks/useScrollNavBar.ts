@@ -6,6 +6,7 @@ export function useScrollNavBar() {
   const setNavBarVisible = useNavBarStore((s) => s.setNavBarVisible);
   const lastScrollY = useRef(0);
   const accumulatedUpScroll = useRef(0);
+  const accumulatedDownScroll = useRef(0);
 
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -15,16 +16,20 @@ export function useScrollNavBar() {
       if (currentY <= 15) {
         // At or near top of screen -> always reveal
         accumulatedUpScroll.current = 0;
+        accumulatedDownScroll.current = 0;
         setNavBarVisible(true);
-      } else if (diff > 8) {
-        // Scrolling down -> hide navbar
+      } else if (diff > 2) {
+        // Scrolling down -> accumulate before hiding so micro-scrolls don't twitch
         accumulatedUpScroll.current = 0;
-        setNavBarVisible(false);
-      } else if (diff < -5) {
+        accumulatedDownScroll.current += diff;
+        if (accumulatedDownScroll.current >= 34) {
+          setNavBarVisible(false);
+        }
+      } else if (diff < -2) {
         // Scrolling up -> accumulate upward scroll
+        accumulatedDownScroll.current = 0;
         accumulatedUpScroll.current += Math.abs(diff);
-        // User makes a bigger scroll up -> slide back in
-        if (accumulatedUpScroll.current >= 30) {
+        if (accumulatedUpScroll.current >= 44) {
           setNavBarVisible(true);
         }
       }
